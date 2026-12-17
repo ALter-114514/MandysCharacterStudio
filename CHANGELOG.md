@@ -2,6 +2,33 @@
 
 All notable changes to MandyLove++ are documented here.
 
+## 0.1.3 — 2026-12-17
+
+Corresponds to internal build `alpha 3.06.36`.
+
+### Fixed
+
+- Complete native wardrobe records on fixed models are passed through unchanged instead of being
+  re-composed under a new look id. This stops the game's dressing sequence from repeatedly
+  bouncing between its submitted record and a stale preview, so one “Apply” press commits the
+  selected outfit instead of appearing to require three presses.
+- Native wardrobe requests are coalesced over a 280 ms settle window. The game's intermediate
+  base reset and final garment layer are treated as one click, so only the completed request is
+  composed and applied.
+- Entering the native wardrobe after a panel outfit change now keeps the outfit visible in the
+  world instead of letting the wardrobe's stale saved record replace it. Single-garment changes
+  are projected onto that visible outfit, while complete saved outfits still replace the whole set.
+- Previously unclassified original outfit layers `283dec85` and `edbb4cec` are retained as outfit
+  layers through every wardrobe stage instead of being absorbed into the model's appearance
+  baseline and dropped on the next request.
+- Clothing-only originals, custom models, store deltas and live cross-model compositions keep the
+  existing body-preserving composer path.
+
+### Verification
+
+- 118 Rust release unit tests passed.
+- Luau companion script static validation passed.
+
 ## 0.1.2 — 2026-12-17
 
 Corresponds to internal build `alpha 3.06.35`.

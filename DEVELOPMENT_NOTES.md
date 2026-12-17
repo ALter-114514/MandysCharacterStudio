@@ -1,5 +1,15 @@
-Development notes for MandyLove++ 0.1.2 (internal alpha 3.06.35), authored by Alter and based on the Protagonist Swap Mod by Sweet-Victory (https://github.com/Sweet-Victory/protagonist-swap-mod). It provides selectable Mandy / original Lucia / Vicki / Bailey models, wardrobe presets, and six player-recorded custom-model slots.
+Development notes for MandyLove++ 0.1.3 (internal alpha 3.06.36), authored by Alter and based on the Protagonist Swap Mod by Sweet-Victory (https://github.com/Sweet-Victory/protagonist-swap-mod). It provides selectable Mandy / original Lucia / Vicki / Bailey models, wardrobe presets, and six player-recorded custom-model slots.
 Build: cargo build --release (Rust, windows-sys 0.61.2 only). The output target\release\protagonist_swap.dll is the mod: winmm.dll beside larp.exe, mandy-love.asi in VISE's plugins folder, or mandy-love.dll in Darner's mods folder.
+Alpha 3.06.36 fixes the native wardrobe's multi-stage Apply flow. One click emits a base reset,
+an intermediate look, and the completed layer set within roughly 160-180 ms. The mod now coalesces
+that burst over 280 ms and applies only the settled result, while complete fixed-model records are
+also eligible for unchanged pass-through. Entering the wardrobe after a panel outfit change keeps
+the world outfit visible and projects only real single-garment deltas over it, so stale pink saved
+data cannot replace a white world outfit. The late original layers `283dec85` and `edbb4cec` are
+classified as outfit layers throughout the merge. Clothing-only records, custom models, shop
+deltas and live cross-model compositions keep the existing composer path. All 118 release unit
+tests pass.
+
 Alpha 3.06.35 fixes original-wardrobe looks being mistaken for shop deltas after the 19:16-19:17
 runtime log. The 0.1.1 history compared a new wardrobe request with any similar older snapshot,
 removed `b274ea8b` and applied only `edbb4cec` + `bcb9eef9`, leaving the visible jacket/top and

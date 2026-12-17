@@ -132,6 +132,11 @@ const CACHED_MODEL_RELOAD_DELAY: std::time::Duration = std::time::Duration::from
 /// settles; this is deliberately slower and much shorter lived than the generic 16 ms retry.
 const LOCAL_LOOK_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(96);
 const LOCAL_LOOK_REAPPLIES: u8 = 6;
+/// The native wardrobe submits one visual change as several kind-3 requests: a base reset,
+/// then the completed garment layer, usually 160-180 ms later. Applying each intermediate request
+/// rebuilt and replayed three different looks, so a single Apply only appeared to work after the
+/// player pressed it repeatedly. Coalesce this short burst and apply only its final state.
+const WARDROBE_REQUEST_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(280);
 /// Live model clicks still retry quickly, without reusing the longer clothing-file bind window.
 const LIVE_MODEL_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(32);
 /// Bound failed model streaming after roughly eight seconds. A permanent mismatch must not keep
@@ -202,6 +207,38 @@ struct MutableOutfitSnapshot {
     /// that a request is a store delta. Once a store sequence starts, this also marks the raw
     /// previews that followed it even when the purchased slot removed one of the base markers.
     store_preview: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct WardrobeRawState {
+    /// The game outfit from before the first current-world wardrobe request. Original wardrobes
+    /// rebuild every single-item preview from this base, even after the player changed outfits.
+    entry: Option<Pieces>,
+    /// The preceding stable raw request. Comparing against this reveals the one item the player
+    /// actually selected, while the stale base layers and eyewear are ignored.
+    previous: Option<Pieces>,
+}
+
+#[derive(Clone, Debug)]
+struct WardrobePending {
+    id: u32,
+    filed: u32,
+    pieces: Pieces,
+    look_bytes: [u8; 16],
+    due: std::time::Instant,
+    generation: u64,
+    attempts: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum WardrobeRawDecision {
+    /// The request is byte-for-byte (as a garment set) the outfit already visible.
+    Keep,
+    /// Only the listed layer changes are real. Apply them over the currently visible outfit so a
+    /// stale native wardrobe base cannot switch a white outfit back to a pink saved outfit.
+    Patch(OutfitPatch),
+    /// The player selected a complete saved outfit rather than one garment.
+    Full,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -960,6 +997,65 @@ fn outfit_delta(
     }))
 }
 
+fn wardrobe_snapshot(pieces: &[(u32, u32)]) -> MutableOutfitSnapshot {
+    MutableOutfitSnapshot {
+        order: pieces.to_vec(),
+        store_preview: false,
+    }
+}
+
+/// Project only the item changed by the native wardrobe. A one-slot change swaps at most one
+/// removed and one added layer (two mutable layers total). Larger differences are complete saved
+/// outfits and must replace the visible set instead of being merged into it.
+fn wardrobe_item_patch(previous: &[(u32, u32)], current: &[(u32, u32)]) -> Option<OutfitPatch> {
+    let delta = outfit_delta(&wardrobe_snapshot(previous), &wardrobe_snapshot(current))?;
+    let OutfitDelta::Apply(mut patch) = delta else {
+        return None;
+    };
+    if patch.added.len() + patch.removed.len() > 2 {
+        return None;
+    }
+    // Wardrobe requests already carry exact component hashes. Tail displacement is for hidden
+    // shop bases and would guess at positions in an unrelated visible outfit.
+    patch.replace_tail = 0;
+    patch.tail_added.clear();
+    patch.preserve_visible_appearance = true;
+    Some(patch)
+}
+
+fn wardrobe_raw_decision(
+    entry: Option<&[(u32, u32)]>,
+    previous: Option<&[(u32, u32)]>,
+    current: &[(u32, u32)],
+) -> WardrobeRawDecision {
+    if let Some(previous) = previous {
+        let delta = outfit_delta(&wardrobe_snapshot(previous), &wardrobe_snapshot(current));
+        match delta {
+            Some(OutfitDelta::Same) => return WardrobeRawDecision::Keep,
+            Some(OutfitDelta::Apply(_)) => {
+                if let Some(patch) = wardrobe_item_patch(previous, current) {
+                    return WardrobeRawDecision::Patch(patch);
+                }
+            }
+            None => {}
+        }
+    }
+    // A single garment preview is often rebuilt from the native wardrobe's untouched entry base.
+    // When that produces only a base-reset/subset request, keep the world outfit that is already
+    // visible instead of overwriting it with the stale saved outfit.
+    if let Some(entry) = entry {
+        let entry_delta = outfit_delta(&wardrobe_snapshot(entry), &wardrobe_snapshot(current));
+        match entry_delta {
+            Some(OutfitDelta::Same) => return WardrobeRawDecision::Keep,
+            Some(OutfitDelta::Apply(_)) if current.iter().all(|piece| entry.contains(piece)) => {
+                return WardrobeRawDecision::Keep;
+            }
+            _ => {}
+        }
+    }
+    WardrobeRawDecision::Full
+}
+
 fn best_outfit_delta(
     history: &[MutableOutfitSnapshot],
     current: &MutableOutfitSnapshot,
@@ -1057,7 +1153,8 @@ fn merge_outfit_patch_layers(
             continue;
         }
         let tail_replacement = replaced_tail > 0 && patch.tail_added.contains(&piece);
-        let mapped_slot = clothing::slot(piece.0).is_some();
+        let mapped_slot =
+            clothing::slot(piece.0).is_some() || EXTRA_ORIGINAL_OUTFIT_LAYERS.contains(&piece.0);
         let mapped_appearance = is_source_beauty(piece.0)
             || zrox::is_makeup(piece.0)
             || zrox::is_tattoo(piece.0)
@@ -1250,8 +1347,18 @@ fn wants_slot(part: ClothingPart, slot: clothing::Slot) -> bool {
 /// contains garments that SixNG did not export as a standalone part (mostly inherited/shared
 /// wardrobe pieces). They are valid clothing for a whole-outfit replacement, but there is no
 /// reliable way to place an unclassified one into a single-slot edit.
+///
+/// These two genuine outfit layers are absent from both decoded tables but appear in every live
+/// Lucia wardrobe burst (`0x283dec85` was the missing final layer in the 2026-12-17 19:50 run).
+/// Leaving them unclassified moved them into the model's beauty baseline, where the next request
+/// filtered them out as already-present presentation and made a completed Apply fall back to the
+/// incomplete base look.
+const EXTRA_ORIGINAL_OUTFIT_LAYERS: [u32; 2] = [0x283d_ec85, 0xedbb_4cec];
+
 fn is_guest_garment(component: u32) -> bool {
-    clothing::slot(component).is_some() || zrox::is_clothing(component)
+    clothing::slot(component).is_some()
+        || zrox::is_clothing(component)
+        || EXTRA_ORIGINAL_OUTFIT_LAYERS.contains(&component)
 }
 
 fn clothing_part(pieces: &[(u32, u32)], part: ClothingPart) -> Pieces {
@@ -1584,6 +1691,13 @@ pub struct Lead {
     /// outfit as kind 3; comparing it with earlier snapshots identifies the single slot actually
     /// changed by the purchase without replacing the outfit the player can see.
     game_outfit_history: Mutex<Vec<MutableOutfitSnapshot>>,
+    /// Native wardrobe requests arrive in short multi-stage bursts. Keep only the last one until it
+    /// settles, then project its real garment delta over the outfit already visible in the world.
+    wardrobe_pending: Mutex<Option<WardrobePending>>,
+    wardrobe_raw_state: Mutex<WardrobeRawState>,
+    /// Set after the mod panel changes the visible outfit. The next native request is the stale
+    /// game-save/wardrobe record emitted on entering the wardrobe, not a new player selection.
+    wardrobe_sync_needed: AtomicBool,
     /// Composer inputs that made no look: signature and when it failed.
     merge_failed: Mutex<Vec<(u64, std::time::Instant)>>,
     /// The Lucia's-clothes look the lead was last dressed in: given to the copies the game builds
@@ -1729,6 +1843,12 @@ impl Lead {
             merge_by_pieces: Mutex::new(Vec::new()),
             live_models: Mutex::new(Vec::new()),
             game_outfit_history: Mutex::new(Vec::new()),
+            wardrobe_pending: Mutex::new(None),
+            wardrobe_raw_state: Mutex::new(WardrobeRawState {
+                entry: None,
+                previous: None,
+            }),
+            wardrobe_sync_needed: AtomicBool::new(false),
             merge_failed: Mutex::new(Vec::new()),
             merge_current: AtomicUsize::new(0),
             merge_hold: AtomicBool::new(false),
@@ -2370,6 +2490,242 @@ impl Lead {
                     && marked_request == request_key
             })
         })
+    }
+
+    /// The panel applies looks through the composer, while the native wardrobe still remembers the
+    /// outfit that was in the game record before that panel action. Mark the next native full-look
+    /// request as entry synchronization, so the stale record cannot visibly replace the world look.
+    fn mark_wardrobe_sync_needed(&self) {
+        if self.index == 0 {
+            self.wardrobe_sync_needed.store(true, Relaxed);
+        }
+    }
+
+    fn clear_wardrobe_request_state(&self) {
+        if let Ok(mut pending) = self.wardrobe_pending.lock() {
+            *pending = None;
+        }
+        if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+            *state = WardrobeRawState::default();
+        }
+        self.wardrobe_sync_needed.store(false, Relaxed);
+    }
+
+    fn queue_wardrobe_request(&self, id: u32, filed: u32, pieces: &[(u32, u32)], look: u64) {
+        let generation = self.model_generation_now();
+        let mut look_bytes = [0u8; 16];
+        let _ = mem::bytes(look as usize, &mut look_bytes);
+        if let Ok(mut pending) = self.wardrobe_pending.lock() {
+            *pending = Some(WardrobePending {
+                id,
+                filed,
+                pieces: pieces.to_vec(),
+                look_bytes,
+                due: std::time::Instant::now() + WARDROBE_REQUEST_SETTLE_DELAY,
+                generation,
+                attempts: ORIGINAL_CLOTHES_RETRIES,
+            });
+        }
+        // The native wardrobe's next stage supersedes every delayed replay of an earlier stage.
+        self.clear_merge_retry();
+        if let Ok(mut mark) = self.local_reapply_mark.lock() {
+            *mark = None;
+        }
+    }
+
+    fn take_due_wardrobe_request(&self) -> Option<WardrobePending> {
+        let mut pending = self.wardrobe_pending.lock().ok()?;
+        let due = pending
+            .as_ref()
+            .is_some_and(|request| std::time::Instant::now() >= request.due);
+        if due {
+            pending.take()
+        } else {
+            None
+        }
+    }
+
+    fn has_pending_wardrobe_request(&self) -> bool {
+        self.wardrobe_pending
+            .lock()
+            .is_ok_and(|pending| pending.is_some())
+    }
+
+    fn requeue_wardrobe_request(&self, mut pending: WardrobePending, delay: std::time::Duration) {
+        if pending.attempts <= 1 || pending.generation != self.model_generation_now() {
+            return;
+        }
+        pending.attempts -= 1;
+        pending.due = std::time::Instant::now() + delay;
+        if let Ok(mut slot) = self.wardrobe_pending.lock() {
+            if slot.is_none() {
+                *slot = Some(pending);
+            }
+        }
+    }
+
+    /// Consume one settled native-wardrobe burst. Intermediate requests only updated the pending
+    /// slot, so this runs at most once per visual change and never recurses through the dress hook.
+    fn finish_wardrobe_request(&self, pending: WardrobePending) {
+        if self.index != 0
+            || pending.generation != self.model_generation_now()
+            || self.naked.load(Relaxed)
+            || !settings::lucia_clothes()
+            || settings::fixed_preset()
+            || settings::wardrobe(0) == Wardrobe::Off
+        {
+            return;
+        }
+        let Ok((base, appearance, _, _, _model_filed, _selected_pieces)) =
+            self.current_composition_layers()
+        else {
+            self.requeue_wardrobe_request(pending, ORIGINAL_CLOTHES_RETRY_DELAY);
+            return;
+        };
+        let presentation = self.known_model_presentation(&base, &appearance);
+        let requested_appearance =
+            split_requested_appearance_for_character(&pending.pieces, "lucia");
+        let mut requested_layers =
+            original_outfit_layers(&pending.pieces, &presentation, &requested_appearance);
+        requested_layers.retain(|(component, _)| is_guest_garment(*component));
+        if requested_layers.is_empty() {
+            return;
+        }
+
+        let sync_entry = self.wardrobe_sync_needed.swap(false, Relaxed);
+        if sync_entry && self.merge_current.load(Relaxed) != 0 {
+            if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+                state.entry = Some(requested_layers.clone());
+                state.previous = Some(requested_layers.clone());
+            }
+            say(format_args!(
+                "{} wears: native wardrobe entry kept the world outfit; stale game record {} will be treated as the hidden wardrobe base",
+                self.name,
+                shown(&requested_layers)
+            ));
+            return;
+        }
+
+        let decision = {
+            let Ok(state) = self.wardrobe_raw_state.lock() else {
+                return;
+            };
+            wardrobe_raw_decision(
+                state.entry.as_deref(),
+                state.previous.as_deref(),
+                &requested_layers,
+            )
+        };
+        match decision {
+            WardrobeRawDecision::Keep => {
+                if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+                    state.previous = Some(requested_layers.clone());
+                }
+                say(format_args!(
+                    "{} wears: native wardrobe base reset {} was ignored; the visible outfit is kept",
+                    self.name,
+                    shown(&requested_layers)
+                ));
+            }
+            WardrobeRawDecision::Patch(patch) => {
+                self.clear_merge_retry();
+                let before = self.merge_current.load(Relaxed);
+                let satisfied = look_pieces(before as u64).is_some_and(|visible| {
+                    patch.added.iter().all(|piece| visible.contains(piece))
+                        && patch.removed.iter().all(|piece| !visible.contains(piece))
+                });
+                if satisfied {
+                    if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+                        state.previous = Some(requested_layers);
+                    }
+                    return;
+                }
+                let Some(look) = self.apply_outfit_patch_to_current(patch.clone(), None) else {
+                    self.requeue_wardrobe_request(pending, ORIGINAL_CLOTHES_RETRY_DELAY);
+                    return;
+                };
+                if look as usize == before {
+                    self.requeue_wardrobe_request(pending, ORIGINAL_CLOTHES_RETRY_DELAY);
+                    return;
+                }
+                if !self.dress_player(look as usize, "the settled native wardrobe garment") {
+                    self.requeue_wardrobe_request(pending, ORIGINAL_CLOTHES_RETRY_DELAY);
+                    return;
+                }
+                self.remember_player_look(look);
+                if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+                    state.previous = Some(requested_layers);
+                }
+                say(format_args!(
+                    "{} wears: native wardrobe change applied as a garment delta over the visible outfit (added {}, removed {})",
+                    self.name,
+                    shown(&patch.added),
+                    shown(&patch.removed)
+                ));
+            }
+            WardrobeRawDecision::Full => {
+                self.clear_merge_retry();
+                if pending.look_bytes.iter().any(|byte| *byte != 0)
+                    && incoming_is_complete_selected_body(
+                        &pending.pieces,
+                        &base,
+                        settings::custom_model().is_some(),
+                    )
+                {
+                    // Preserve the game's own look identity for a complete fixed-model record.
+                    // Re-filing it under a new composer id makes the native Apply transaction fail
+                    // to recognize its own submitted stage and repeat the confirmation sequence.
+                    let previous = self.merge_current.load(Relaxed);
+                    let original: &'static mut [u8; 16] = Box::leak(Box::new(pending.look_bytes));
+                    let original_look = original.as_ptr() as usize;
+                    self.merge_current.store(original_look, Relaxed);
+                    if self.dress_player(original_look, "the settled native wardrobe outfit record")
+                    {
+                        self.remember_player_look(original_look as u64);
+                        if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+                            if state.entry.is_none() {
+                                state.entry = Some(requested_layers.clone());
+                            }
+                            state.previous = Some(requested_layers.clone());
+                        }
+                        say(format_args!(
+                            "{} wears: settled native wardrobe outfit {} kept its original game look id",
+                            self.name,
+                            shown(&requested_layers)
+                        ));
+                        return;
+                    }
+                    self.merge_current.store(previous, Relaxed);
+                }
+                let Some(look) = self.clothes_merged_from_parts(
+                    pending.id,
+                    pending.filed,
+                    pending.pieces.clone(),
+                    true,
+                    false,
+                ) else {
+                    self.requeue_wardrobe_request(pending, ORIGINAL_CLOTHES_RETRY_DELAY);
+                    return;
+                };
+                self.merge_current.store(look as usize, Relaxed);
+                if !self.dress_player(look as usize, "the settled native wardrobe outfit") {
+                    self.requeue_wardrobe_request(pending, ORIGINAL_CLOTHES_RETRY_DELAY);
+                    return;
+                }
+                self.remember_player_look(look);
+                if let Ok(mut state) = self.wardrobe_raw_state.lock() {
+                    if state.entry.is_none() {
+                        state.entry = Some(requested_layers.clone());
+                    }
+                    state.previous = Some(requested_layers.clone());
+                }
+                say(format_args!(
+                    "{} wears: settled native wardrobe outfit {} applied as a complete outfit",
+                    self.name,
+                    shown(&requested_layers)
+                ));
+            }
+        }
     }
 
     fn clear_original_clothes_retry(&self) {
@@ -3162,6 +3518,14 @@ impl Lead {
 
     /// The look to put on in place of `appearance`, if any.
     fn worn(&self, appearance: u64) -> Option<u64> {
+        self.worn_with_debounce(appearance, false)
+    }
+
+    fn worn_for_local_request(&self, appearance: u64) -> Option<u64> {
+        self.worn_with_debounce(appearance, true)
+    }
+
+    fn worn_with_debounce(&self, appearance: u64, local_request: bool) -> Option<u64> {
         if appearance < 0x1_0000 {
             return None;
         }
@@ -3375,6 +3739,54 @@ impl Lead {
             // itself: wardrobe and story records commonly contain garments without the selected
             // model's head/body. Always compose those garments over the stable model baseline.
             if self.selected_model_needs_original_clothes_base() {
+                // The aftermarket body is a fixed complete model (Notably Mandy), while the game's
+                // native wardrobe still submits each click as a short burst of intermediate looks.
+                // Debounce those local bursts before either composing them or passing them through.
+                if local_request
+                    && self.merge_current.load(Relaxed) != 0
+                    && settings::lucia_clothes()
+                    && !settings::fixed_preset()
+                    && settings::wardrobe(0) != Wardrobe::Off
+                    && !self.naked.load(Relaxed)
+                {
+                    let id = mem::u32(appearance as usize).unwrap_or(0);
+                    if let Some(pieces) = look_pieces(appearance) {
+                        self.queue_wardrobe_request(id, filed, &pieces, appearance);
+                    }
+                    return nonzero_look(self.merge_current.load(Relaxed))
+                        .or_else(|| nonzero_look(ours));
+                }
+                let selected_body = self
+                    .merge_base
+                    .lock()
+                    .ok()
+                    .map(|held| held.clone())
+                    .unwrap_or_default();
+                if let Some(pieces) = look_pieces(appearance) {
+                    if incoming_is_complete_selected_body(
+                        &pieces,
+                        &selected_body,
+                        settings::custom_model().is_some(),
+                    ) {
+                        self.clear_original_clothes_retry();
+                        let id = mem::u32(appearance as usize).unwrap_or(0);
+                        let filed = mem::u32(appearance as usize + 4).unwrap_or(0);
+                        let first = self.merge_said.lock().is_ok_and(|mut said| {
+                            let fresh = !said.contains(&(id, filed)) && said.len() < 4096;
+                            if fresh {
+                                said.push((id, filed));
+                            }
+                            fresh
+                        });
+                        if first {
+                            say(format_args!(
+                                "{} wears: complete native outfit {id:#010x}:{filed:#010x} already carries the fixed model body; passed through unchanged",
+                                self.name
+                            ));
+                        }
+                        return None;
+                    }
+                }
                 return self.clothes_merged(appearance, true).or_else(|| {
                     let current = self.merge_current.load(Relaxed);
                     if current != 0 {
@@ -4995,6 +5407,7 @@ impl Lead {
     fn reset_character_runtime(&self) {
         self.model_generation.fetch_add(1, Relaxed);
         self.cancel_pending_transitions();
+        self.clear_wardrobe_request_state();
         if let Ok(mut worn) = self.wearing_pieces.lock() {
             worn.clear();
         }
@@ -6402,6 +6815,28 @@ fn lucias_body(pieces: &[(u32, u32)]) -> bool {
         .any(|(component, _)| LUCIA_BODY.contains(component))
 }
 
+/// Native wardrobe records on a complete model already contain that model's body. Re-composing
+/// them assigns a new look id, which the wardrobe does not recognize as the record it just
+/// submitted and makes "Apply" fall back through preview/confirmation several times. Pass such a
+/// record through untouched, but only when it carries the current fixed model's complete body and
+/// none of Lucia's body layers. Clothing-only records and custom/live models still use the
+/// composer so their selected appearance cannot be replaced.
+fn incoming_is_complete_selected_body(
+    pieces: &[(u32, u32)],
+    selected_body: &[(u32, u32)],
+    custom_model: bool,
+) -> bool {
+    if custom_model || lucias_body(pieces) {
+        return false;
+    }
+    let required: Pieces = selected_body
+        .iter()
+        .copied()
+        .filter(|(component, _)| !is_guest_garment(*component))
+        .collect();
+    required.len() >= 4 && required.iter().all(|piece| pieces.contains(piece))
+}
+
 /// Whether every one of `pieces` is in an outfit read this session that holds Lucia's own body:
 /// a part of her own outfit (her head alone, for one), not an outfit made as someone else.
 fn part_of_hers(pieces: &[(u32, u32)]) -> bool {
@@ -6697,7 +7132,12 @@ fn dress_selected_appearance(lead: &Lead, regs: &mut Regs) {
     } else {
         (0, 0)
     };
-    match lead.worn(regs.rdx) {
+    let requested = if local_ped {
+        lead.worn_for_local_request(regs.rdx)
+    } else {
+        lead.worn(regs.rdx)
+    };
+    match requested {
         Some(look) => {
             let applied = look;
             let merged_look = look as usize;
@@ -6712,7 +7152,7 @@ fn dress_selected_appearance(lead: &Lead, regs: &mut Regs) {
             // game has cancelled the local player's pending model retry. Queue that freshly
             // composed look for the local ped as well; otherwise the clone shows the selected model
             // while the real player stays on the previous model until a manual reselect.
-            if local_ped && is_merged && request_kind != 1 {
+            if local_ped && is_merged && request_kind != 1 && !lead.has_pending_wardrobe_request() {
                 if lead.queue_local_reapply_once(
                     merged_look,
                     generation,
@@ -7408,6 +7848,10 @@ fn preset_keys(lead: &Lead) {
                 });
                 return;
             }
+            // A panel application writes a composed runtime look but cannot rewrite the native
+            // wardrobe's private "current outfit" record. Seed the next native entry from the
+            // visible look instead of allowing that stale record to overwrite it.
+            lead.mark_wardrobe_sync_needed();
             remember_user_before_preset(lead);
             let native = settings::is_native_slot(slot);
             let was_fixed_preset = settings::fixed_preset();
@@ -7564,6 +8008,7 @@ fn preset_keys(lead: &Lead) {
         crate::overlay::PanelAction::Restore => {
             crate::overlay::forget_guest_slot();
             lead.clear_merge_retry();
+            lead.mark_wardrobe_sync_needed();
             lead.naked.store(false, Relaxed);
             lead.naked_retry.store(0, Relaxed);
             lead.mark_fixed_preset_override();
@@ -7763,6 +8208,9 @@ unsafe extern "C" fn tick(_regs: *mut Regs) {
         }
     }
     for lead in &LEADS {
+        if let Some(pending) = lead.take_due_wardrobe_request() {
+            lead.finish_wardrobe_request(pending);
+        }
         // A native look selected in the panel is a one-shot action. If the first direct dress
         // request raced the ped or its files, try again briefly without engaging the composer.
         let left = lead.preset_once_retry.load(Relaxed);
@@ -8218,22 +8666,24 @@ mod tests {
         best_outfit_delta, body_lend_offsets, body_record_can_change, body_worn_leaves_to_game,
         clothing, clothing_part, combine_guest_appearance, combine_guest_appearance_for,
         combine_guest_clothing, composition_has_identity, destination_filed, guest_anatomy,
-        guest_beauty, is_guest_brows, is_guest_garment, is_guest_hair, is_guest_hair_accessory,
-        is_guest_hair_style, is_guest_lashes, is_lucia_body_identity, keeps_mandy_source_beauty,
-        known_complete_model_body, lead_custom_slot, merge_inherited_model_order,
-        merge_kind_one_layer, merge_lucia_clothes_appearance, merge_outfit_patch_layers,
-        merge_signature, missing_guest_coverage, mutable_outfit_snapshot, nonzero_look,
-        normalize_mandy_body, original_outfit_layers, outfit_delta, outfit_owned_appearance,
-        pending_look_still_current, player_appearance_baseline, remember_outfit_snapshot,
-        remove_patch_sources, restore_bare_details, restore_previous_outfit_appearance,
-        restored_player_appearance, row_body_identity, same_clothing_set, selected_model_key,
+        guest_beauty, incoming_is_complete_selected_body, is_guest_brows, is_guest_garment,
+        is_guest_hair, is_guest_hair_accessory, is_guest_hair_style, is_guest_lashes,
+        is_lucia_body_identity, keeps_mandy_source_beauty, known_complete_model_body,
+        lead_custom_slot, merge_inherited_model_order, merge_kind_one_layer,
+        merge_lucia_clothes_appearance, merge_outfit_patch_layers, merge_signature,
+        missing_guest_coverage, mutable_outfit_snapshot, nonzero_look, normalize_mandy_body,
+        original_outfit_layers, outfit_delta, outfit_owned_appearance, pending_look_still_current,
+        player_appearance_baseline, remember_outfit_snapshot, remove_patch_sources,
+        restore_bare_details, restore_previous_outfit_appearance, restored_player_appearance,
+        row_body_identity, same_clothing_set, selected_model_key,
         selected_model_needs_clothes_base, split_guest_layers, split_guest_layers_for,
         split_guest_layers_for_character, split_mandy_identity, split_requested_appearance,
         split_requested_appearance_for_character, startup_model_needs_settle,
-        supersedes_pending_transition, ClothingPart, HeadAccessorySlot, Lead, OutfitDelta,
-        OutfitPatch, Pieces, BAILEY_KEY, GUEST_HAIR, LOCAL_LOOK_REAPPLIES, LOCAL_LOOK_SETTLE_DELAY,
-        MANDY_KEY, MODEL_EYEWEAR, MODEL_FACECOVER, MODEL_HEADWEAR, SHARED_BODY_SKIN_LAYER,
-        VICKI_KEY,
+        supersedes_pending_transition, wardrobe_item_patch, wardrobe_raw_decision, ClothingPart,
+        HeadAccessorySlot, Lead, OutfitDelta, OutfitPatch, Pieces, WardrobeRawDecision, BAILEY_KEY,
+        GUEST_HAIR, LOCAL_LOOK_REAPPLIES, LOCAL_LOOK_SETTLE_DELAY, MANDY_KEY, MODEL_EYEWEAR,
+        MODEL_FACECOVER, MODEL_HEADWEAR, SHARED_BODY_SKIN_LAYER, VICKI_KEY,
+        WARDROBE_REQUEST_SETTLE_DELAY,
     };
     use crate::roster;
     use crate::zrox;
@@ -9234,6 +9684,64 @@ mod tests {
         ));
         assert!(!selected_model_needs_clothes_base(
             1, VICKI_KEY, true, false, true
+        ));
+    }
+
+    #[test]
+    fn complete_fixed_model_wardrobe_records_pass_through_but_clothing_only_records_do_not() {
+        let w = 0x44e2_1c90;
+        let selected_body = vec![
+            (0xda41_b1ae, w),
+            (0x9342_c964, w),
+            (SHARED_BODY_SKIN_LAYER, w),
+            (0x9a20_772d, w),
+            (0x806b_7d17, w),
+            (0x2d33_8191, w),
+        ];
+        // Captured from protagonist-swap.log, 2026-12-17 19:41:30 (white crop top and denim
+        // shorts). The native wardrobe record already contains all six Mandy body layers.
+        let complete = vec![
+            (0xda41_b1ae, w),
+            (0x9342_c964, w),
+            (SHARED_BODY_SKIN_LAYER, w),
+            (0x9a20_772d, w),
+            (0x806b_7d17, w),
+            (0x2d33_8191, w),
+            (0x00f9_06ae, w),
+            (0xf7b4_7268, 0x0ca9_532a),
+            (0xe043_fc8f, w),
+            (0x2bef_8f94, w),
+        ];
+        assert!(incoming_is_complete_selected_body(
+            &complete,
+            &selected_body,
+            false
+        ));
+        assert!(!incoming_is_complete_selected_body(
+            &complete,
+            &selected_body,
+            true
+        ));
+
+        // A clothing-only Lucia record must still be merged over the selected model's body.
+        let clothing_only = vec![
+            (0x00f9_06ae, w),
+            (0xf7b4_7268, 0x0ca9_532a),
+            (0xe043_fc8f, w),
+        ];
+        assert!(!incoming_is_complete_selected_body(
+            &clothing_only,
+            &selected_body,
+            false
+        ));
+
+        // Never pass through a mixed record that still carries a Lucia body layer.
+        let mut mixed = complete.clone();
+        mixed.push((super::LUCIA_BODY[0], w));
+        assert!(!incoming_is_complete_selected_body(
+            &mixed,
+            &selected_body,
+            false
         ));
     }
 
@@ -10246,5 +10754,99 @@ mod tests {
         lead.reset_character_runtime();
         assert!(lead.original_clothes_redo.lock().unwrap().is_none());
         assert_eq!(lead.model_generation_now(), generation + 1);
+    }
+
+    #[test]
+    fn native_wardrobe_burst_projects_only_the_changed_garment_over_the_world_outfit() {
+        let w = 0x44e2_1c90;
+        // Hashes captured from protagonist-swap.log on 2026-12-17.
+        let base = vec![
+            (0xf113_08d5, w),
+            (0x58ed_26d1, w),
+            (0xcb5b_a5db, w),
+            (0x0f04_1bfd, w),
+            (0xa285_e721, w),           // pink bikini top
+            (0x5d85_91e7, 0x0ca9_532a), // cargo trousers
+            (0x283d_ec85, w),           // final outfit layer added by the last wardrobe stage
+        ];
+        let white = vec![
+            (0xe043_fc8f, w),
+            (0xf113_08d5, w),
+            (0x58ed_26d1, w),
+            (0xf7b4_7268, 0x0ca9_532a), // denim shorts
+            (0x2bef_8f94, w),
+            (0x00f9_06ae, w), // white crop top
+        ];
+
+        assert_eq!(
+            wardrobe_raw_decision(Some(&base), Some(&base), &white),
+            WardrobeRawDecision::Full,
+            "selecting a complete saved outfit must remain a full replacement"
+        );
+        let reset = &base[..base.len() - 1];
+        assert_eq!(
+            wardrobe_raw_decision(Some(&base), Some(&white), reset),
+            WardrobeRawDecision::Keep,
+            "the stale base must not overwrite the white world outfit"
+        );
+        let patch = wardrobe_item_patch(reset, &base).expect("base reset -> completed request");
+        assert_eq!(patch.added, vec![(0x283d_ec85, w)]);
+        assert!(patch.removed.is_empty());
+        assert_eq!(
+            wardrobe_raw_decision(Some(&base), Some(reset), &base),
+            WardrobeRawDecision::Patch(patch)
+        );
+
+        // After the white outfit, changing only the top must preserve the denim shorts.
+        let mut changed_top = base.clone();
+        changed_top.retain(|piece| piece.0 != 0xa285_e721);
+        changed_top.push((0x62d2_e13b, w));
+        let top_patch = match wardrobe_raw_decision(Some(&base), Some(&base), &changed_top) {
+            WardrobeRawDecision::Patch(patch) => patch,
+            other => panic!("expected a one-slot garment patch, got {other:?}"),
+        };
+        assert_eq!(top_patch.added, vec![(0x62d2_e13b, w)]);
+        assert_eq!(top_patch.removed, vec![(0xa285_e721, w)]);
+
+        assert!(is_guest_garment(0x283d_ec85));
+        assert!(is_guest_garment(0xedbb_4cec));
+    }
+
+    #[test]
+    fn wardrobe_request_debounce_keeps_only_the_latest_stage_and_resets_with_model() {
+        let lead = Lead::new(0, "test", 0x1234);
+        let w = 0x44e2_1c90;
+        let before = std::time::Instant::now();
+        // The test does not have a live game look; mem::bytes rejects its pointer before the
+        // queue write, so exercise the pure timing policy through a small local heap look.
+        let look = [0x22u8; 16];
+        let look_ptr = look.as_ptr() as u64;
+        lead.queue_wardrobe_request(0x1111, 0xaaaa, &[(0x00f9_06ae, w)], look_ptr);
+        lead.queue_wardrobe_request(
+            0x2222,
+            0xbbbb,
+            &[(0x00f9_06ae, w), (0x283d_ec85, w)],
+            look_ptr,
+        );
+        let pending = lead
+            .wardrobe_pending
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("latest wardrobe request queued");
+        assert_eq!(pending.id, 0x2222);
+        assert_eq!(pending.filed, 0xbbbb);
+        assert_eq!(pending.pieces.len(), 2);
+        assert!(pending.due >= before + WARDROBE_REQUEST_SETTLE_DELAY);
+
+        lead.mark_wardrobe_sync_needed();
+        assert!(lead
+            .wardrobe_sync_needed
+            .load(std::sync::atomic::Ordering::Relaxed));
+        lead.reset_character_runtime();
+        assert!(lead.wardrobe_pending.lock().unwrap().is_none());
+        assert!(!lead
+            .wardrobe_sync_needed
+            .load(std::sync::atomic::Ordering::Relaxed));
     }
 }
