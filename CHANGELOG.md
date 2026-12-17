@@ -2,6 +2,29 @@
 
 All notable changes to MandyLove++ are documented here.
 
+## 0.1.2 — 2026-12-17
+
+Corresponds to internal build `alpha 3.06.35`.
+
+### Fixed
+
+- Original wardrobe outfit changes are no longer mistaken for hidden store-preview deltas when
+  they share most of their appearance layers with another wardrobe request. Selecting an outfit
+  in the original wardrobe now composes its complete authoritative layer set instead of deleting
+  the previous jacket/top and presenting only partial garments.
+- Hidden store bases are identified by their complete base signature rather than a loose
+  similarity score. The first preview no longer overwrites the visible outfit, and only the
+  immediately preceding preview is compared.
+- Store navigation such as A → B → A now applies the reverse slot delta correctly.
+- Failed store-preview compositions no longer advance the remembered raw baseline.
+- Original-outfit appearance tracking commits only after composition or an exact cache hit
+  succeeds, preventing a busy/failed compose from changing cleanup state for an unseen outfit.
+
+### Verification
+
+- 115 Rust release unit tests passed.
+- Luau companion script static validation passed.
+
 ## 0.1.1 — 2026-12-17
 
 Corresponds to internal build `alpha 3.06.34`.

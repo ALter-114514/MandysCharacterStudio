@@ -1,8 +1,8 @@
 [package]
 name = "protagonist-swap"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
-description = "MandyLove++ 0.1.1: character, wardrobe, and model preset mod for GTA VI 1.0.2.1"
+description = "MandyLove++ 0.1.2: character, wardrobe, and model preset mod for GTA VI 1.0.2.1"
 authors = ["Alter (@ALter-114514)"]
 repository = "https://github.com/ALter-114514/MandyLovePlusPlus"
 license = "GPL-3.0-or-later"

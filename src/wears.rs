@@ -197,6 +197,11 @@ struct MutableOutfitSnapshot {
     /// lets a shop preview that changes one trailing garment layer be mapped back onto the
     /// outfit the player can actually see.
     order: Pieces,
+    /// A store preview is built on the game's hidden tropical outfit. Normal wardrobe requests
+    /// frequently share most of their appearance layers too, so similarity alone is not evidence
+    /// that a request is a store delta. Once a store sequence starts, this also marks the raw
+    /// previews that followed it even when the purchased slot removed one of the base markers.
+    store_preview: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -226,6 +231,18 @@ const MAX_MERGE_CACHE: usize = 4096;
 const MAX_GAME_OUTFIT_HISTORY: usize = 16;
 const MAX_SHOP_DELTA_ITEMS: usize = 4;
 const SHOP_DELTA_TAIL_WINDOW: usize = 6;
+/// The complete hidden base emitted by clothing and shoe stores in seen game logs. Requiring its
+/// garment pair and default base layers keeps ordinary modular wardrobe requests out of the
+/// store-delta path. Similarity to an earlier wardrobe request alone previously removed a
+/// jacket/top layer and left the player half dressed after leaving the wardrobe.
+const STORE_PREVIEW_MARKERS: [u32; 6] = [
+    0xdab7_309a,
+    0x5d85_91e7,
+    0xe321_3548,
+    0xc803_c0b1,
+    0xcd31_8bac,
+    0x21bb_b052,
+];
 const DEFAULT_CACHE_SLOT: usize = usize::MAX;
 
 fn merge_hash(mut hash: u64, value: u64) -> u64 {
@@ -861,15 +878,19 @@ fn merge_kind_one_layer(appearance: &mut Pieces, clothing: &mut Pieces, added: (
 }
 
 fn mutable_outfit_snapshot(pieces: &Pieces, selected_id: &str) -> MutableOutfitSnapshot {
+    let order: Pieces = pieces
+        .iter()
+        .copied()
+        .filter(|(component, _)| {
+            !is_selected_body_identity(selected_id, *component) && !is_known_model_body(*component)
+        })
+        .collect();
+    let store_preview = STORE_PREVIEW_MARKERS
+        .iter()
+        .all(|marker| order.iter().any(|(component, _)| component == marker));
     MutableOutfitSnapshot {
-        order: pieces
-            .iter()
-            .copied()
-            .filter(|(component, _)| {
-                !is_selected_body_identity(selected_id, *component)
-                    && !is_known_model_body(*component)
-            })
-            .collect(),
+        order,
+        store_preview,
     }
 }
 
@@ -943,50 +964,22 @@ fn best_outfit_delta(
     history: &[MutableOutfitSnapshot],
     current: &MutableOutfitSnapshot,
 ) -> Option<OutfitDelta> {
-    if history.last() == Some(current) {
-        return Some(OutfitDelta::Same);
-    }
-    // Returning to an older exact outfit is a real wardrobe selection, not the game's immediate
-    // echo of a composition we just made. Let the normal full-outfit path apply it.
-    if history.iter().any(|snapshot| snapshot == current) {
+    // Compare only with the preview that is immediately being shown. Keeping a wider history and
+    // selecting the most similar older snapshot matched unrelated wardrobe outfits; ignoring a
+    // repeated snapshot also stopped A -> B -> A store navigation from reverting to A.
+    let previous = history.last()?;
+    if !previous.store_preview {
         return None;
     }
-    let mut best: Option<(usize, usize, usize, OutfitDelta)> = None;
-    for (index, previous) in history.iter().enumerate() {
-        let Some(delta) = outfit_delta(previous, current) else {
-            continue;
-        };
-        if matches!(delta, OutfitDelta::Same) {
-            return Some(delta);
-        }
-        let shared = previous
-            .order
-            .iter()
-            .filter(|piece| current.order.contains(piece))
-            .count();
-        let longest = previous.order.len().max(current.order.len()).max(1);
-        let score = shared * 1000 / longest;
-        let replace = best.as_ref().is_none_or(|(best_score, best_diff, _, _)| {
-            score > *best_score
-                || (score == *best_score
-                    && match &delta {
-                        OutfitDelta::Apply(patch) => {
-                            patch.added.len() + patch.removed.len() < *best_diff
-                        }
-                        OutfitDelta::Same => false,
-                    })
-        });
-        if replace {
-            let diff = match &delta {
-                OutfitDelta::Apply(patch) => patch.added.len() + patch.removed.len(),
-                OutfitDelta::Same => 0,
-            };
-            best = Some((score, diff, index, delta));
-        }
+    if previous == current {
+        return Some(OutfitDelta::Same);
     }
-    best.map(|(_, _, index, delta)| match delta {
+    let delta = outfit_delta(previous, current)?;
+    Some(match delta {
         OutfitDelta::Apply(mut patch) => {
-            patch.preserve_visible_appearance = index + 1 != history.len();
+            // Every delta between two hidden store bases still has to be projected onto the
+            // player's visible outfit.
+            patch.preserve_visible_appearance = true;
             OutfitDelta::Apply(patch)
         }
         OutfitDelta::Same => OutfitDelta::Same,
@@ -3318,46 +3311,63 @@ impl Lead {
             // with the hidden record is what changed denim shorts into the store's cargo pants.
             if self.selected_model_needs_original_clothes_base() {
                 if let Some(pieces) = look_pieces(appearance) {
-                    let snapshot = mutable_outfit_snapshot(&pieces, self.selected_model_id());
-                    let delta = self
+                    let mut snapshot = mutable_outfit_snapshot(&pieces, self.selected_model_id());
+                    let had_store_baseline = self
                         .game_outfit_history
                         .lock()
                         .ok()
-                        .and_then(|history| best_outfit_delta(&history, &snapshot));
-                    match delta {
-                        Some(OutfitDelta::Same) if pending_local_reapply => {
-                            return nonzero_look(self.merge_current.load(Relaxed))
-                                .or_else(|| nonzero_look(ours));
-                        }
-                        Some(OutfitDelta::Same) => {
-                            if let Some(look) = self.clothes_merged(appearance, true) {
-                                return Some(look);
+                        .is_some_and(|history| !history.is_empty());
+                    if snapshot.store_preview || had_store_baseline {
+                        let delta = self
+                            .game_outfit_history
+                            .lock()
+                            .ok()
+                            .and_then(|history| best_outfit_delta(&history, &snapshot));
+                        match delta {
+                            Some(OutfitDelta::Same) => {
+                                return nonzero_look(self.merge_current.load(Relaxed))
+                                    .or_else(|| nonzero_look(ours));
                             }
-                            return nonzero_look(self.merge_current.load(Relaxed))
-                                .or_else(|| nonzero_look(ours));
-                        }
-                        Some(OutfitDelta::Apply(patch)) => {
-                            if let Some(look) =
-                                self.apply_outfit_patch_to_current(patch, Some(&pieces))
-                            {
-                                if let Ok(mut history) = self.game_outfit_history.lock() {
-                                    remember_outfit_snapshot(&mut history, snapshot);
+                            Some(OutfitDelta::Apply(patch)) => {
+                                if let Some(look) =
+                                    self.apply_outfit_patch_to_current(patch, Some(&pieces))
+                                {
+                                    snapshot.store_preview = true;
+                                    if let Ok(mut history) = self.game_outfit_history.lock() {
+                                        remember_outfit_snapshot(&mut history, snapshot);
+                                    }
+                                    return Some(look);
                                 }
-                                return Some(look);
+                                return nonzero_look(self.merge_current.load(Relaxed))
+                                    .or_else(|| nonzero_look(ours));
                             }
-                            return nonzero_look(self.merge_current.load(Relaxed))
-                                .or_else(|| nonzero_look(ours));
-                        }
-                        None => {
-                            if let Some(look) = self.clothes_merged(appearance, true) {
-                                if let Ok(mut history) = self.game_outfit_history.lock() {
-                                    remember_outfit_snapshot(&mut history, snapshot);
+                            None => {
+                                if snapshot.store_preview {
+                                    // Entering a shop emits the complete hidden base before an item
+                                    // is previewed. Keep the currently visible outfit and remember
+                                    // that base so the next preview can be projected onto it.
+                                    // A new marked base also replaces an unfinished old sequence.
+                                    if let Ok(mut history) = self.game_outfit_history.lock() {
+                                        if !history.is_empty() {
+                                            history.clear();
+                                        }
+                                        remember_outfit_snapshot(&mut history, snapshot);
+                                    }
+                                    return nonzero_look(self.merge_current.load(Relaxed))
+                                        .or_else(|| nonzero_look(ours));
                                 }
-                                return Some(look);
+                                // A non-store outfit that cannot be expressed as a small preview
+                                // delta ends the shop sequence and takes the authoritative
+                                // full-outfit path below.
+                                if let Ok(mut history) = self.game_outfit_history.lock() {
+                                    history.clear();
+                                }
                             }
-                            return nonzero_look(self.merge_current.load(Relaxed))
-                                .or_else(|| nonzero_look(ours));
                         }
+                    } else if let Ok(mut history) = self.game_outfit_history.lock() {
+                        // A normal wardrobe/outfit record ends the current store preview
+                        // sequence. Stale preview bases must not be compared with a later visit.
+                        history.clear();
                     }
                 }
             }
@@ -3740,28 +3750,33 @@ impl Lead {
         // shortcut here: it returned a complete Mandy/Vicki-looking look and silently discarded
         // Lucia's requested hairstyle and make-up even when the garment hashes happened to match.
         let appearance = merge_lucia_clothes_appearance(&current_appearance, &requested_appearance);
-        if !requested_appearance.is_empty() {
-            // The native wardrobe/shop record is authoritative for removable accessories. Save
-            // the merged result now: the dress hook will subsequently see the composed output as
-            // `merge_current`, so its remember_player_look call intentionally skips this update.
-            self.remember_game_outfit_layers(&appearance, &requested_appearance);
-            if let Ok(mut held) = self.merge_appearance.lock() {
-                *held = appearance.clone();
-            }
-            self.merge_appearance_ready.store(true, Relaxed);
-        }
         let presentation = self.known_model_presentation(&base, &current_appearance);
         let wearable = original_outfit_layers(&pieces, &presentation, &requested_appearance);
         let extra_layers = wearable
             .iter()
             .filter(|piece| !requested_clothing.contains(piece))
             .count();
-        if let Ok(mut b) = self.merge_base.lock() {
-            *b = base.clone();
-        }
         if base.is_empty() {
             return None;
         }
+        // Commit tracking only after the composer (or its exact cache hit) succeeds. Updating it
+        // before a busy/failed compose made the next retry clean up layers for an outfit that was
+        // never shown, which could remove the selected model's hair or current garments.
+        let commit_merged_state = || {
+            if let Ok(mut held) = self.merge_base.lock() {
+                *held = base.clone();
+            }
+            if !requested_appearance.is_empty() {
+                // The native wardrobe/shop record is authoritative for removable accessories.
+                // The dress hook sees this composed output as `merge_current`, so its normal
+                // remember_player_look update intentionally skips this result.
+                self.remember_game_outfit_layers(&appearance, &requested_appearance);
+                if let Ok(mut held) = self.merge_appearance.lock() {
+                    *held = appearance.clone();
+                }
+                self.merge_appearance_ready.store(true, Relaxed);
+            }
+        };
         // The body comes from the currently selected model, while `filed` was read from the
         // incoming Lucia outfit record. Composing the selected model's components under Lucia's
         // archive produced a look containing the right hashes but without the selected model's
@@ -3791,6 +3806,7 @@ impl Lead {
             })
         };
         if let Some(look) = cached {
+            commit_merged_state();
             self.remember_made_look(key, look);
             return Some(look as u64);
         }
@@ -3849,6 +3865,7 @@ impl Lead {
             }
         }
         let look = look?;
+        commit_merged_state();
         self.remember_made_look(key, look);
         if let Ok(mut made) = self.merge_by_pieces.lock() {
             if made.len() < MAX_MERGE_CACHE {
@@ -9841,6 +9858,8 @@ mod tests {
         hidden_after.push((0x7cdc_6b56, 0x1e2f_0834));
         let previous = mutable_outfit_snapshot(&hidden_before, "mandy");
         let current = mutable_outfit_snapshot(&hidden_after, "mandy");
+        assert!(previous.store_preview);
+        assert!(current.store_preview);
         let OutfitDelta::Apply(patch) =
             outfit_delta(&previous, &current).expect("single-slot shop delta")
         else {
@@ -9937,34 +9956,43 @@ mod tests {
     }
 
     #[test]
-    fn shop_delta_history_ignores_echoes_and_rejects_whole_outfit_changes() {
+    fn shop_delta_uses_the_latest_preview_and_rejects_whole_outfit_changes() {
         let tropical = vec![
-            (0xda41_b1ae, 0x44e2_1c90),
             (0x5350_5781, 0x44e2_1c90),
+            (0xe321_3548, 0x44e2_1c90),
+            (0xc803_c0b1, 0x44e2_1c90),
+            (0xcd31_8bac, 0x44e2_1c90),
+            (0x21bb_b052, 0x44e2_1c90),
             (0xdab7_309a, 0xd0e9_dcbf),
             (0x5d85_91e7, 0x0ca9_532a),
             (0x8ab6_2d01, 0x1e2f_0834),
         ];
         let white = vec![
-            (0xda41_b1ae, 0x44e2_1c90),
             (0x5350_5781, 0x44e2_1c90),
+            (0xe321_3548, 0x44e2_1c90),
+            (0xc803_c0b1, 0x44e2_1c90),
+            (0xcd31_8bac, 0x44e2_1c90),
+            (0x21bb_b052, 0x44e2_1c90),
             (0xe043_fc8f, 0x44e2_1c90),
             (0xf7b4_7268, 0x44e2_1c90),
             (0x00f9_06ae, 0x44e2_1c90),
             (0xeaf0_2d25, 0x1e2f_0834),
         ];
         let tropical = mutable_outfit_snapshot(&tropical, "mandy");
-        let white = mutable_outfit_snapshot(&white, "mandy");
+        let mut white = mutable_outfit_snapshot(&white, "mandy");
+        white.store_preview = true; // A preview that replaced the tropical base is still in-shop.
+        assert!(tropical.store_preview);
         assert_eq!(outfit_delta(&tropical, &tropical), Some(OutfitDelta::Same));
         assert_eq!(outfit_delta(&tropical, &white), None);
 
-        let mut history = vec![tropical.clone()];
-        remember_outfit_snapshot(&mut history, white.clone());
-        assert_eq!(best_outfit_delta(&history, &tropical), None);
+        assert_eq!(
+            best_outfit_delta(std::slice::from_ref(&tropical), &white),
+            None
+        );
         let mut changed = tropical.clone();
         changed.order.pop();
         changed.order.push((0x7cdc_6b56, 0x1e2f_0834));
-        let delta = best_outfit_delta(&history, &changed);
+        let delta = best_outfit_delta(std::slice::from_ref(&tropical), &changed);
         assert!(matches!(
             delta,
             Some(OutfitDelta::Apply(OutfitPatch {
@@ -9973,21 +10001,86 @@ mod tests {
                 ..
             }))
         ));
-        let latest_only = vec![tropical.clone()];
-        let visible_change = best_outfit_delta(&latest_only, &changed);
+        // A -> B -> A must reverse the shoe change instead of treating the old A as a wardrobe
+        // selection and leaving B on screen.
+        let mut history = vec![tropical.clone()];
+        remember_outfit_snapshot(&mut history, changed.clone());
+        let reverse = best_outfit_delta(&history, &tropical);
         assert!(matches!(
-            visible_change,
+            reverse,
             Some(OutfitDelta::Apply(OutfitPatch {
-                preserve_visible_appearance: false,
+                preserve_visible_appearance: true,
                 ..
             }))
         ));
+        if let Some(OutfitDelta::Apply(reverse)) = best_outfit_delta(&history, &tropical) {
+            assert!(reverse.removed.contains(&(0x7cdc_6b56, 0x1e2f_0834)));
+            assert!(reverse.added.contains(&(0x8ab6_2d01, 0x1e2f_0834)));
+        }
         remember_outfit_snapshot(&mut history, tropical.clone());
         assert_eq!(history.last(), Some(&tropical));
         assert_eq!(
             best_outfit_delta(&history, &tropical),
             Some(OutfitDelta::Same)
         );
+    }
+
+    #[test]
+    fn original_wardrobe_similar_outfits_never_take_the_store_delta_path() {
+        // Captured from protagonist-swap.log on 2026-12-17 at 19:16:39 and 19:17:16.
+        // The wardrobe's second outfit shares almost every piece with the earlier one. 0.1.1
+        // treated that similarity as a hidden-store delta, removed b274ea8b and projected only
+        // edbb4cec + bcb9eef9 onto what was visibly worn. The result was a missing top/jacket and
+        // missing trousers after leaving the wardrobe.
+        let first = vec![
+            (0x7733_f39e, 0x44e2_1c90),
+            (0x8ee4_1e40, 0x44e2_1c90),
+            (0x5d78_8b10, 0x44e2_1c90),
+            (0x0a2d_00a2, 0x44e2_1c90),
+            (0x72c8_3830, 0x44e2_1c90),
+            (0x4f4a_1246, 0x44e2_1c90),
+            (0xf113_08d5, 0x44e2_1c90),
+            (0xd7ec_ebfc, 0x44e2_1c90),
+            (0x58ed_26d1, 0x44e2_1c90),
+            (0xb274_ea8b, 0x44e2_1c90),
+            (0xd224_0e19, 0x44e2_1c90),
+            (0xf800_af82, 0x44e2_1c90),
+            (0x6e37_4980, 0x44e2_1c90),
+            (0xecac_6fce, 0x44e2_1c90),
+            (0x8527_1ebb, 0x1e2f_0834),
+            (0x283d_ec85, 0x44e2_1c90),
+        ];
+        let mut jacket_request = first.clone();
+        jacket_request.retain(|piece| piece.0 != 0xb274_ea8b);
+        jacket_request.push((0xbcb9_eef9, 0x44e2_1c90));
+        jacket_request.push((0xedbb_4cec, 0x0ca9_532a));
+
+        let previous = mutable_outfit_snapshot(&first, "mandy");
+        let current = mutable_outfit_snapshot(&jacket_request, "mandy");
+        assert!(!previous.store_preview);
+        assert!(!current.store_preview);
+        // The raw similarity heuristic still sees a small delta; the store marker gate must stop
+        // it from being applied to a normal wardrobe look.
+        assert!(matches!(
+            outfit_delta(&previous, &current),
+            Some(OutfitDelta::Apply(_))
+        ));
+        assert_eq!(best_outfit_delta(&[previous], &current), None);
+    }
+
+    #[test]
+    fn store_preview_requires_the_complete_hidden_base_signature() {
+        let mut preview = vec![
+            (0xe321_3548, 0x44e2_1c90),
+            (0xc803_c0b1, 0x44e2_1c90),
+            (0xcd31_8bac, 0x44e2_1c90),
+            (0x21bb_b052, 0x44e2_1c90),
+            (0xdab7_309a, 0xd0e9_dcbf),
+            (0x5d85_91e7, 0x0ca9_532a),
+        ];
+        assert!(mutable_outfit_snapshot(&preview, "mandy").store_preview);
+        preview.retain(|(component, _)| *component != 0x5d85_91e7);
+        assert!(!mutable_outfit_snapshot(&preview, "mandy").store_preview);
     }
 
     #[test]

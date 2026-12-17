@@ -1,5 +1,14 @@
-Development notes for MandyLove++ 0.1.1 (internal alpha 3.06.34), authored by Alter and based on the Protagonist Swap Mod by Sweet-Victory (https://github.com/Sweet-Victory/protagonist-swap-mod). It provides selectable Mandy / original Lucia / Vicki / Bailey models, wardrobe presets, and six player-recorded custom-model slots.
+Development notes for MandyLove++ 0.1.2 (internal alpha 3.06.35), authored by Alter and based on the Protagonist Swap Mod by Sweet-Victory (https://github.com/Sweet-Victory/protagonist-swap-mod). It provides selectable Mandy / original Lucia / Vicki / Bailey models, wardrobe presets, and six player-recorded custom-model slots.
 Build: cargo build --release (Rust, windows-sys 0.61.2 only). The output target\release\protagonist_swap.dll is the mod: winmm.dll beside larp.exe, mandy-love.asi in VISE's plugins folder, or mandy-love.dll in Darner's mods folder.
+Alpha 3.06.35 fixes original-wardrobe looks being mistaken for shop deltas after the 19:16-19:17
+runtime log. The 0.1.1 history compared a new wardrobe request with any similar older snapshot,
+removed `b274ea8b` and applied only `edbb4cec` + `bcb9eef9`, leaving the visible jacket/top and
+trousers inconsistent. Shop previews now require the complete hidden tropical-base signature;
+normal wardrobe records take the complete authoritative composition path. Subsequent shop
+previews compare only with the immediately previous preview, so A -> B -> A reverse changes work,
+and failed previews never advance the raw baseline. Appearance tracking is committed only after
+the composer or an exact cache hit succeeds. All 115 release unit tests pass.
+
 Alpha 3.06.34 fixes single-item shop previews and sticky original-Lucia outfit layers observed in
 the 16:17-16:29 runtime log. Shoe-store kind-3 snapshots are compared with a bounded history of
 native snapshots; when only a small slot delta changed, that delta is composed over the currently
