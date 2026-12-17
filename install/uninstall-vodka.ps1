@@ -1,0 +1,67 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$VodkaPath,
+
+    [switch]$IncludeConfig
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-VodkaRoot([string]$Path) {
+    $resolved = Resolve-Path -LiteralPath $Path -ErrorAction Stop
+    if (Test-Path -LiteralPath $resolved.Path -PathType Leaf) {
+        return Split-Path -Parent $resolved.Path
+    }
+    return $resolved.Path
+}
+
+$vodkaRoot = Resolve-VodkaRoot $VodkaPath
+if (-not (Test-Path -LiteralPath (Join-Path $vodkaRoot "vodka.exe") -PathType Leaf)) {
+    throw "vodka.exe was not found in $vodkaRoot"
+}
+
+$running = @(Get-Process -Name vodka, vodka-launcher -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    throw "Close VODKA before uninstalling. Running PID(s): $($running.Id -join ', ')"
+}
+
+$modsDir = Join-Path $vodkaRoot "mods"
+$scriptsDir = Join-Path $vodkaRoot "scripts"
+$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$backupRoot = Join-Path $vodkaRoot "mod-backups\removed-MandyLovePlusPlus-$timestamp"
+
+$targets = @(
+    @{ Source = (Join-Path $modsDir "mandy-love.dll"); Relative = "mods\mandy-love.dll" },
+    @{ Source = (Join-Path $modsDir "mandy-love.pdb"); Relative = "mods\mandy-love.pdb" },
+    @{ Source = (Join-Path $scriptsDir "mandy_live_preview.luau"); Relative = "scripts\mandy_live_preview.luau" }
+)
+
+if ($IncludeConfig) {
+    $targets += @(
+        @{ Source = (Join-Path $modsDir "protagonist-swap.ini"); Relative = "mods\protagonist-swap.ini" },
+        @{ Source = (Join-Path $modsDir "mandy-npcs.ini"); Relative = "mods\mandy-npcs.ini" },
+        @{ Source = (Join-Path $modsDir "protagonist-swap.log"); Relative = "mods\protagonist-swap.log" }
+    )
+}
+
+$moved = 0
+foreach ($item in $targets) {
+    if (Test-Path -LiteralPath $item.Source -PathType Leaf) {
+        $destination = Join-Path $backupRoot $item.Relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Move-Item -LiteralPath $item.Source -Destination $destination -Force
+        $moved += 1
+    }
+}
+
+Write-Host "MandyLove++ uninstalled."
+Write-Host "  Moved files: $moved"
+if ($moved -gt 0) {
+    Write-Host "  Recoverable backup: $backupRoot"
+} else {
+    Write-Host "  No MandyLove++ runtime files were found."
+}
+if (-not $IncludeConfig) {
+    Write-Host "Configuration, custom slots, logs, and saves were preserved."
+}

@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to MandyLove++ are documented here.
+
+## 0.1.0 — 2026-12-17
+
+Initial public GitHub release, corresponding to internal build `alpha 3.06.33`.
+
+### Added
+
+- Public bilingual English/Chinese installation and build documentation.
+- MandyLove++ project identity and author attribution for Alter (@ALter-114514).
+- Safe VODKA install and uninstall scripts.
+- GPL-3.0-or-later license text and consolidated third-party notices.
+- Runtime revalidation of retained model and outfit requests after streaming or save-transition eviction.
+- Persistent offline loading for the six saved custom-model slots.
+- Generation-tagged retry queue for original Lucia outfits when the selected model is still loading.
+- Bounded exponential backoff for failed live-model streaming.
+
+### Fixed
+
+- Custom models returning zero decoded pieces after the 3.06.32 prefetch regression.
+- Bailey prefetching the wrong look and falling back to the legacy direct-switch path.
+- Original Lucia outfits applying only clothes, hair, and teeth when body meshes were not resident.
+- Original outfits being overwritten by a same-frame model or default-outfit retry.
+- Stale pending outfit retries surviving a newer panel selection.
+- Component-pack sources receiving unavailable `REQUEST_MODEL` requests.
+- Panel selection rejecting an unloaded custom model before the dynamic request could run.
+
+### Verification
+
+- 107 Rust release unit tests passed.
+- Luau companion script passed static validation with zero errors and zero warnings.

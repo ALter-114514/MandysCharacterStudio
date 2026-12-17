@@ -1,0 +1,435 @@
+//! Each saved slot refers to one verified game wardrobe + look, even for a shared crowd model.
+use crate::{mem, settings, wears};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Mutex, OnceLock},
+};
+
+pub const SLOTS: [(&str, &str, &str); 6] = [
+    ("custom01", "自定义模型 1", "现场扫描女性并保存"),
+    ("custom02", "自定义模型 2", "现场扫描女性并保存"),
+    ("custom03", "自定义模型 3", "现场扫描女性并保存"),
+    ("custom04", "自定义模型 4", "现场扫描女性并保存"),
+    ("custom05", "自定义模型 5", "现场扫描女性并保存"),
+    ("custom06", "自定义模型 6", "现场扫描女性并保存"),
+];
+
+pub fn slot(id: &str) -> Option<usize> {
+    if !id.starts_with("custom") {
+        return None;
+    }
+    SLOTS.iter().position(|x| x.0 == id)
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Row {
+    pub key: u64,
+    pub filed: u32,
+    pub kind: u32,
+    pub index: usize,
+    variation: u32,
+    pub body: Vec<u32>,
+    cue: &'static str,
+}
+impl Row {
+    fn parse(line: &'static str) -> Option<Self> {
+        let mut p = line.split_ascii_whitespace();
+        let filed = u32::from_str_radix(p.next()?, 16).ok()?;
+        let kind = u32::from_str_radix(p.next()?, 16).ok()?;
+        let key = u64::from_str_radix(p.next()?, 16).ok()?;
+        let index = p.next()?.parse().ok()?;
+        let variation = u32::from_str_radix(p.next()?, 16).ok()?;
+        let body = p
+            .next()?
+            .split(',')
+            .map(|s| u32::from_str_radix(s, 16))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let cue = p.next()?;
+        if p.next().is_some()
+            || key == 0
+            || settings::LEAD_KEYS.contains(&key)
+            || filed == 0
+            || index >= 128
+            || body.len() < 3
+        {
+            return None;
+        }
+        Some(Self {
+            key,
+            filed,
+            kind,
+            index,
+            variation,
+            body,
+            cue,
+        })
+    }
+    pub fn matches(&self, look: &[u8; 16]) -> bool {
+        look[..4] == self.kind.to_le_bytes()
+            && look[4..8] == self.filed.to_le_bytes()
+            && (look[8] & 15) == 4
+    }
+    fn encode(&self) -> String {
+        format!(
+            "{:08x} {:08x} {:016x} {} {:08x}",
+            self.filed, self.kind, self.key, self.index, self.variation
+        )
+    }
+}
+type Look = &'static Row;
+fn db() -> &'static HashMap<(u32, u32), Row> {
+    static DB: OnceLock<HashMap<(u32, u32), Row>> = OnceLock::new();
+    DB.get_or_init(|| {
+        include_str!("npc-looks.tsv")
+            .lines()
+            .filter_map(Row::parse)
+            .map(|r| ((r.filed, r.kind), r))
+            .collect()
+    })
+}
+
+/// Lookup one decoded catalogue row for unit tests and diagnostics. Runtime selection must still
+/// go through [`by_id`], which additionally verifies that the saved slot still matches the row.
+#[cfg(test)]
+pub(crate) fn row_exact(filed: u32, kind: u32) -> Option<&'static Row> {
+    db().get(&(filed, kind))
+}
+
+/// Every component that the decoded catalogue identifies as part of some model's head, eyes,
+/// teeth, hands/feet or torso/body. This lets a player's free appearance keep arbitrary hair,
+/// make-up, glasses and other accessories while rejecting body layers from a previously selected
+/// model.
+pub fn is_catalogue_body(component: u32) -> bool {
+    static BODY: OnceLock<HashSet<u32>> = OnceLock::new();
+    BODY.get_or_init(|| {
+        db().values()
+            .flat_map(|row| row.body.iter().copied())
+            .collect()
+    })
+    .contains(&component)
+}
+
+fn decode(value: &str) -> Option<Look> {
+    let mut p = value.split_ascii_whitespace();
+    let row = db().get(&(
+        u32::from_str_radix(p.next()?, 16).ok()?,
+        u32::from_str_radix(p.next()?, 16).ok()?,
+    ))?;
+    (row.encode() == value).then_some(row)
+}
+type Saved = [Option<Look>; SLOTS.len()];
+static SAVED: Mutex<Saved> = Mutex::new([None; SLOTS.len()]);
+pub fn recorded(i: usize) -> bool {
+    SAVED
+        .lock()
+        .is_ok_and(|s| s.get(i).is_some_and(Option::is_some))
+}
+pub fn get(i: usize) -> Option<Look> {
+    SAVED.lock().ok()?.get(i).copied().flatten()
+}
+pub fn by_id(id: &str) -> Option<Look> {
+    get(slot(id)?)
+}
+fn path() -> Option<std::path::PathBuf> {
+    Some(settings::file()?.with_file_name("mandy-npcs.ini"))
+}
+pub fn load() {
+    let _ = db();
+    let Some(text) = path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return;
+    };
+    let mut saved = [None; SLOTS.len()];
+    for line in text.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            if let Some(i) = slot(key.trim()) {
+                saved[i] = decode(value.trim());
+            }
+        }
+    }
+    *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+}
+fn save(i: usize, row: Look) -> Result<(), &'static str> {
+    let mut data = SAVED.lock().map_err(|_| "录入表忙")?;
+    let mut copy = *data;
+    copy[i] = Some(row);
+    let mut text = String::new();
+    for (n, item) in copy.iter().enumerate() {
+        if let Some(entry) = item {
+            text.push_str(&format!("{} = {}\n", SLOTS[n].0, entry.encode()));
+        }
+    }
+    let dst = path().ok_or("找不到 MOD 目录")?;
+    let tmp = dst.with_extension("ini.tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(&tmp, &dst))
+        .map_err(|_| "未能写入 mandy-npcs.ini，原记录保留")?;
+    *data = copy;
+    Ok(())
+}
+
+/// Delete one custom slot and ask the script-side streaming bridge to drop the model reference.
+/// The game may still keep a model that is visibly in the world; only the mod-side reference and
+/// cache are released, never live engine memory.
+pub fn remove(i: usize) -> Result<Option<u64>, &'static str> {
+    if i >= SLOTS.len() {
+        return Err("自定义模型槽不存在");
+    }
+    let mut data = SAVED.lock().map_err(|_| "录入表忙")?;
+    let mut copy = *data;
+    let released = copy[i].map(|row| row.key);
+    copy[i] = None;
+    let mut text = String::new();
+    for (n, item) in copy.iter().enumerate() {
+        if let Some(entry) = item {
+            text.push_str(&format!("{} = {}\n", SLOTS[n].0, entry.encode()));
+        }
+    }
+    let dst = path().ok_or("找不到 MOD 目录")?;
+    let tmp = dst.with_extension("ini.tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(&tmp, &dst))
+        .map_err(|_| "未能更新 mandy-npcs.ini，原记录保留")?;
+    *data = copy;
+    if let Some(key) = released {
+        wears::release_model(key);
+    }
+    Ok(released)
+}
+
+fn pos(row: &[u8]) -> Option<[f32; 3]> {
+    let f = |i| Some(f32::from_le_bytes(row.get(i..i + 4)?.try_into().ok()?));
+    let c = |i| Some(i16::from_le_bytes(row.get(i..i + 2)?.try_into().ok()?) as f32);
+    let v = [f(112)? + 32.0 * c(124)?, f(116)? + 32.0 * c(126)?, f(120)?];
+    v.iter().all(|v| v.is_finite()).then_some(v)
+}
+fn ptr(addr: usize) -> Option<usize> {
+    let v = mem::u64(addr)? as usize;
+    (0x10000..0x8000_0000_0000).contains(&v).then_some(v)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Nearby {
+    row: Look,
+    distance: f32,
+    entity: usize,
+    generation: u32,
+}
+
+// Called only for a deliberate user scan on the game's tick, never from the window thread.
+fn scan(base: usize) -> Option<Vec<Nearby>> {
+    let player = ptr(base + 0xab56e38)?;
+    let pool = ptr(base + 0xabb6918)?;
+    let origin = ptr(pool)?;
+    let cap = mem::u32(pool + 12)? as usize;
+    if mem::u32(pool + 8)? != 256 || !(1..4096).contains(&cap) {
+        return None;
+    }
+    let flags = ptr(pool + 40)?;
+    let mask = mem::u32(pool + 48)?;
+    let stride = mem::u32(base + 0xabbeecc)? as usize;
+    if !(19..=512).contains(&stride) || mask == 0 {
+        return None;
+    }
+    let map = ptr(base + 0xabbeed8)?;
+    let comp = ptr(base + 0xabbeee8)? + 18 * 16;
+    let start = ptr(comp)?;
+    let width = mem::u64(comp + 8)? as usize;
+    if !(72..=65536).contains(&width) {
+        return None;
+    }
+    let mut bytes = vec![0; 256 * cap];
+    let mut bits = vec![0; 4 * cap];
+    let mut me = [0u8; 128];
+    if !mem::bytes(origin, &mut bytes)
+        || !mem::bytes(flags, &mut bits)
+        || !mem::bytes(player, &mut me)
+    {
+        return None;
+    }
+    let [x, y, z] = pos(&me)?;
+    let mut out = Vec::new();
+    for (i, r) in bytes.chunks_exact(256).enumerate() {
+        let entity = origin + i * 256;
+        let generation = u32::from_le_bytes(bits[i * 4..i * 4 + 4].try_into().ok()?);
+        if generation & mask != mask || r[48] != 3 || entity == player {
+            continue;
+        }
+        let Some([a, b, c]) = pos(r) else { continue };
+        let distance = ((a - x).powi(2) + (b - y).powi(2) + (c - z).powi(2)).sqrt();
+        if !(0.05..=12.0).contains(&distance) {
+            continue;
+        }
+        let Some(record) = ptr(entity + 32) else {
+            continue;
+        };
+        let Some(filed) = mem::u32(record + 0x21c) else {
+            continue;
+        };
+        let mut slot = [0; 2];
+        if !mem::bytes(map + 2 * (i * stride + 18), &mut slot) {
+            continue;
+        }
+        let slot = u16::from_le_bytes(slot);
+        if slot == u16::MAX {
+            continue;
+        }
+        let loc = start + width * slot as usize;
+        if mem::u32(loc + 68) != Some(filed) {
+            continue;
+        }
+        let Some(kind) = mem::u32(loc + 64) else {
+            continue;
+        };
+        let Some(row) = db().get(&(filed, kind)) else {
+            continue;
+        };
+        if wears::photo_record(row.key) == Some(record)
+            && mem::u32(flags + 4 * i) == Some(generation)
+        {
+            out.push(Nearby {
+                row,
+                distance,
+                entity,
+                generation,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    Some(out)
+}
+
+#[derive(Default)]
+struct Pick {
+    slot: Option<usize>,
+    options: Vec<Nearby>,
+    index: usize,
+}
+static PICK: Mutex<Pick> = Mutex::new(Pick {
+    slot: None,
+    options: Vec::new(),
+    index: 0,
+});
+pub fn reset() {
+    *PICK.lock().unwrap_or_else(|e| e.into_inner()) = Pick::default();
+}
+pub fn focus(i: usize) {
+    *PICK.lock().unwrap_or_else(|e| e.into_inner()) = Pick {
+        slot: Some(i),
+        ..Pick::default()
+    };
+}
+pub fn current() -> Option<usize> {
+    PICK.lock().ok()?.slot
+}
+pub fn next() {
+    let mut p = PICK.lock().unwrap_or_else(|e| e.into_inner());
+    if !p.options.is_empty() {
+        p.index = (p.index + 1) % p.options.len();
+    }
+}
+pub fn describe() -> String {
+    let p = PICK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(i) = p.slot else {
+        return "选择自定义槽后查找附近女性".into();
+    };
+    if let Some(c) = p.options.get(p.index) {
+        return format!(
+            "{} · 候选 {}/{} · {:.1} 米 · {}",
+            SLOTS[i].1,
+            p.index + 1,
+            p.options.len(),
+            c.distance,
+            c.row.cue,
+        );
+    }
+    if let Some(row) = get(i) {
+        if settings::custom_model() == Some(i) {
+            return format!("{} · 使用中 · 造型 {}", SLOTS[i].1, row.index);
+        }
+        format!("{} · 已保存 · 造型 {}", SLOTS[i].1, row.index)
+    } else {
+        format!("{} · 空槽", SLOTS[i].1)
+    }
+}
+pub fn search(base: usize, i: usize) -> String {
+    let Some(found) = scan(base) else {
+        return "暂时无法读取附近人物，请进入世界后重试".into();
+    };
+    let mut p = PICK.lock().unwrap_or_else(|e| e.into_inner());
+    if p.slot != Some(i) {
+        return "已切换目标，请重新查找".into();
+    }
+    p.options = found;
+    p.index = 0;
+    if p.options.is_empty() {
+        "12 米内没有可保存的女性角色，原记录保留".into()
+    } else {
+        "已按距离排列；可用“下一人”选择目标，再点“确认保存”。".into()
+    }
+}
+pub fn confirm(base: usize, i: usize) -> Result<String, &'static str> {
+    let mut p = PICK.lock().map_err(|_| "请重新选择照片")?;
+    if p.slot != Some(i) {
+        return Err("目标已变，请重新查找");
+    }
+    let c = p
+        .options
+        .get(p.index)
+        .copied()
+        .ok_or("请先查找附近人物并核对候选")?;
+    let found = scan(base).ok_or("请进入游戏世界后重新查找")?;
+    if !found
+        .iter()
+        .any(|a| a.entity == c.entity && a.generation == c.generation && a.row == c.row)
+    {
+        return Err("该人物已离开或造型已变，原记录保留。请重新查找");
+    }
+    if !wears::photo_valid(c.row) {
+        return Err("模型和实际造型校验失败，原记录保留");
+    }
+    save(i, c.row)?;
+    p.options.clear();
+    crate::log(&format!("NPC {} recorded {}", SLOTS[i].0, c.row.encode()));
+    Ok(format!("已保存到 {}；现在可直接套用到玩家身上", SLOTS[i].1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_records_round_trip_and_are_unambiguous() {
+        assert!(db().len() > 10000);
+        assert_eq!(db().len(), include_str!("npc-looks.tsv").lines().count());
+        for r in db().values() {
+            assert_eq!(decode(&r.encode()), Some(r));
+        }
+        assert_eq!(db().values().filter(|r| r.filed == 0x778938c0).count(), 127);
+        assert!(decode("1b7b5555 3f4d392b 9842d04f666e29ba 1 8d468f22").is_none());
+    }
+    #[test]
+    fn same_model_other_face_is_not_a_match() {
+        let first = &db()[&(0x778938c0, 0x3f4d392b)];
+        let second = &db()[&(0x778938c0, 0xdc7e739b)];
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(&first.kind.to_le_bytes());
+        bytes[4..8].copy_from_slice(&first.filed.to_le_bytes());
+        bytes[8] = 4;
+        assert_eq!(first.key, second.key);
+        assert!(first.matches(&bytes));
+        assert!(!second.matches(&bytes));
+        bytes[4] ^= 1;
+        assert!(!first.matches(&bytes));
+    }
+    #[test]
+    fn cell_positions_and_slot_bounds() {
+        let mut p = [0; 128];
+        p[124..126].copy_from_slice(&(-2_i16).to_le_bytes());
+        assert_eq!(pos(&p), Some([-64.0, 0.0, 0.0]));
+        assert_eq!(slot("custom01"), Some(0));
+        assert_eq!(slot("custom06"), Some(5));
+        assert_eq!(slot("photo06"), None);
+        assert_eq!(slot("custom07"), None);
+        assert!(get(6).is_none());
+    }
+}

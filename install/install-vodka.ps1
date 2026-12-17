@@ -1,0 +1,110 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$VodkaPath,
+
+    [string]$DllPath = "",
+    [string]$PdbPath = "",
+    [string]$ScriptPath = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+function Resolve-VodkaRoot([string]$Path) {
+    $resolved = Resolve-Path -LiteralPath $Path -ErrorAction Stop
+    if (Test-Path -LiteralPath $resolved.Path -PathType Leaf) {
+        return Split-Path -Parent $resolved.Path
+    }
+    return $resolved.Path
+}
+
+function Find-FirstFile([string[]]$Candidates, [string]$Label, [bool]$Required = $true) {
+    foreach ($candidate in $Candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    if ($Required) {
+        throw "$Label was not found. Checked: $($Candidates -join ', ')"
+    }
+    return ""
+}
+
+$vodkaRoot = Resolve-VodkaRoot $VodkaPath
+if (-not (Test-Path -LiteralPath (Join-Path $vodkaRoot "vodka.exe") -PathType Leaf)) {
+    throw "vodka.exe was not found in $vodkaRoot"
+}
+
+$running = @(Get-Process -Name vodka, vodka-launcher -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    throw "Close VODKA before installing. Running PID(s): $($running.Id -join ', ')"
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$dll = Find-FirstFile @(
+    $DllPath,
+    (Join-Path $PSScriptRoot "mandy-love.dll"),
+    (Join-Path $repoRoot "bin\MandyLovePlusPlus\mandy-love.dll"),
+    (Join-Path $repoRoot "target\release\protagonist_swap.dll")
+) "MandyLove++ DLL"
+
+$pdb = Find-FirstFile @(
+    $PdbPath,
+    (Join-Path (Split-Path -Parent $dll) "mandy-love.pdb"),
+    (Join-Path (Split-Path -Parent $dll) "protagonist_swap.pdb"),
+    (Join-Path $repoRoot "bin\MandyLovePlusPlus\mandy-love.pdb")
+) "MandyLove++ PDB" $false
+
+$script = Find-FirstFile @(
+    $ScriptPath,
+    (Join-Path $PSScriptRoot "mandy_live_preview.luau"),
+    (Join-Path $repoRoot "scripts\mandy_live_preview.luau")
+) "mandy_live_preview.luau"
+
+$modsDir = Join-Path $vodkaRoot "mods"
+$scriptsDir = Join-Path $vodkaRoot "scripts"
+$targetDll = Join-Path $modsDir "mandy-love.dll"
+$targetPdb = Join-Path $modsDir "mandy-love.pdb"
+$targetScript = Join-Path $scriptsDir "mandy_live_preview.luau"
+$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$backupRoot = Join-Path $vodkaRoot "mod-backups\MandyLovePlusPlus-before-$timestamp"
+
+$backupTargets = @(
+    @{ Source = $targetDll; Relative = "mods\mandy-love.dll" },
+    @{ Source = $targetPdb; Relative = "mods\mandy-love.pdb" },
+    @{ Source = $targetScript; Relative = "scripts\mandy_live_preview.luau" },
+    @{ Source = (Join-Path $modsDir "protagonist-swap.ini"); Relative = "mods\protagonist-swap.ini" },
+    @{ Source = (Join-Path $modsDir "mandy-npcs.ini"); Relative = "mods\mandy-npcs.ini" },
+    @{ Source = (Join-Path $modsDir "protagonist-swap.log"); Relative = "mods\protagonist-swap.log" }
+)
+
+foreach ($item in $backupTargets) {
+    if (Test-Path -LiteralPath $item.Source -PathType Leaf) {
+        $destination = Join-Path $backupRoot $item.Relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $item.Source -Destination $destination -Force
+    }
+}
+
+New-Item -ItemType Directory -Path $modsDir -Force | Out-Null
+New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null
+Copy-Item -LiteralPath $dll -Destination $targetDll -Force
+if ($pdb) {
+    Copy-Item -LiteralPath $pdb -Destination $targetPdb -Force
+}
+Copy-Item -LiteralPath $script -Destination $targetScript -Force
+
+$sourceHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+$targetHash = (Get-FileHash -LiteralPath $targetDll -Algorithm SHA256).Hash
+if ($sourceHash -ne $targetHash) {
+    throw "Installed DLL hash verification failed."
+}
+
+Write-Host "MandyLove++ installed successfully."
+Write-Host "  DLL:        $targetDll"
+Write-Host "  Luau:       $targetScript"
+Write-Host "  SHA-256:    $targetHash"
+if (Test-Path -LiteralPath $backupRoot) {
+    Write-Host "  Backup:     $backupRoot"
+}
+Write-Host "Existing settings and saves were preserved."
