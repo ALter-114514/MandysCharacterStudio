@@ -49,7 +49,7 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId,
 };
 
-const VERSION: &str = "MandyLove++ 0.1 (alpha 3.06.33)";
+const VERSION: &str = "MandyLove++ 0.1.1 (alpha 3.06.34)";
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;

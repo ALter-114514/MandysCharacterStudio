@@ -190,11 +190,42 @@ struct LiveModelComposition {
     base: Pieces,
     appearance: Pieces,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct MutableOutfitSnapshot {
+    /// The mutable layers in the exact order the game returned them. Keeping the order is what
+    /// lets a shop preview that changes one trailing garment layer be mapped back onto the
+    /// outfit the player can actually see.
+    order: Pieces,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OutfitPatch {
+    added: Pieces,
+    removed: Pieces,
+    /// Number of trailing mutable layers to displace from the currently visible outfit.
+    replace_tail: usize,
+    /// New layers in the changed tail. They are removed from the count when already present.
+    tail_added: Pieces,
+    /// True when this patch describes a hidden store base behind the currently visible outfit.
+    /// Such a patch changes only the purchased slot; an authoritative visible-outfit change also
+    /// drops the previous outfit's transient appearance layers.
+    preserve_visible_appearance: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum OutfitDelta {
+    Same,
+    Apply(OutfitPatch),
+}
 /// Failed looks are not tried again immediately: a moving wardrobe asks for several outfits a
 /// second, and a look that failed once will usually fail the same way until its files settle.
 const MERGE_FAILURE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 const MAX_MERGE_STATES: usize = 64;
 const MAX_MERGE_CACHE: usize = 4096;
+const MAX_GAME_OUTFIT_HISTORY: usize = 16;
+const MAX_SHOP_DELTA_ITEMS: usize = 4;
+const SHOP_DELTA_TAIL_WINDOW: usize = 6;
 const DEFAULT_CACHE_SLOT: usize = usize::MAX;
 
 fn merge_hash(mut hash: u64, value: u64) -> u64 {
@@ -829,6 +860,300 @@ fn merge_kind_one_layer(appearance: &mut Pieces, clothing: &mut Pieces, added: (
     true
 }
 
+fn mutable_outfit_snapshot(pieces: &Pieces, selected_id: &str) -> MutableOutfitSnapshot {
+    MutableOutfitSnapshot {
+        order: pieces
+            .iter()
+            .copied()
+            .filter(|(component, _)| {
+                !is_selected_body_identity(selected_id, *component)
+                    && !is_known_model_body(*component)
+            })
+            .collect(),
+    }
+}
+
+/// Recognise a shop/single-slot edit from two native game outfit snapshots. A shop purchase can
+/// arrive as a complete kind-3 look even when one slot changed. Such a look shares almost every
+/// mutable piece with an earlier preview snapshot and changes only a few pieces.
+fn outfit_delta(
+    previous: &MutableOutfitSnapshot,
+    current: &MutableOutfitSnapshot,
+) -> Option<OutfitDelta> {
+    let added: Pieces = current
+        .order
+        .iter()
+        .filter(|piece| !previous.order.contains(piece))
+        .copied()
+        .collect();
+    let removed: Pieces = previous
+        .order
+        .iter()
+        .filter(|piece| !current.order.contains(piece))
+        .copied()
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return Some(OutfitDelta::Same);
+    }
+    let shared = previous
+        .order
+        .iter()
+        .filter(|piece| current.order.contains(piece))
+        .count();
+    let longest = previous.order.len().max(current.order.len());
+    if added.len() > MAX_SHOP_DELTA_ITEMS
+        || removed.len() > MAX_SHOP_DELTA_ITEMS
+        || shared < 2
+        || shared * 5 < longest * 3
+    {
+        return None;
+    }
+
+    // Shoes and several native garments are absent from the decoded slot tables. Their layers
+    // are nevertheless appended as a short tail by the native composer. Pair the changed tail
+    // positions so `old_shoe -> new_shoe` can replace the visible outfit's trailing shoes rather
+    // than exposing the hidden preview outfit that supplied the comparison snapshot.
+    let previous_tail =
+        &previous.order[previous.order.len().saturating_sub(SHOP_DELTA_TAIL_WINDOW)..];
+    let current_tail = &current.order[current.order.len().saturating_sub(SHOP_DELTA_TAIL_WINDOW)..];
+    let removed_tail = previous_tail
+        .iter()
+        .filter(|piece| !current.order.contains(piece))
+        .count();
+    let tail_added: Pieces = current_tail
+        .iter()
+        .filter(|piece| !previous.order.contains(piece))
+        .copied()
+        .collect();
+    let replace_tail = removed_tail.min(tail_added.len());
+
+    if tail_added.len() > MAX_SHOP_DELTA_ITEMS {
+        return None;
+    }
+    Some(OutfitDelta::Apply(OutfitPatch {
+        added,
+        removed,
+        replace_tail,
+        tail_added,
+        preserve_visible_appearance: false,
+    }))
+}
+
+fn best_outfit_delta(
+    history: &[MutableOutfitSnapshot],
+    current: &MutableOutfitSnapshot,
+) -> Option<OutfitDelta> {
+    if history.last() == Some(current) {
+        return Some(OutfitDelta::Same);
+    }
+    // Returning to an older exact outfit is a real wardrobe selection, not the game's immediate
+    // echo of a composition we just made. Let the normal full-outfit path apply it.
+    if history.iter().any(|snapshot| snapshot == current) {
+        return None;
+    }
+    let mut best: Option<(usize, usize, usize, OutfitDelta)> = None;
+    for (index, previous) in history.iter().enumerate() {
+        let Some(delta) = outfit_delta(previous, current) else {
+            continue;
+        };
+        if matches!(delta, OutfitDelta::Same) {
+            return Some(delta);
+        }
+        let shared = previous
+            .order
+            .iter()
+            .filter(|piece| current.order.contains(piece))
+            .count();
+        let longest = previous.order.len().max(current.order.len()).max(1);
+        let score = shared * 1000 / longest;
+        let replace = best.as_ref().is_none_or(|(best_score, best_diff, _, _)| {
+            score > *best_score
+                || (score == *best_score
+                    && match &delta {
+                        OutfitDelta::Apply(patch) => {
+                            patch.added.len() + patch.removed.len() < *best_diff
+                        }
+                        OutfitDelta::Same => false,
+                    })
+        });
+        if replace {
+            let diff = match &delta {
+                OutfitDelta::Apply(patch) => patch.added.len() + patch.removed.len(),
+                OutfitDelta::Same => 0,
+            };
+            best = Some((score, diff, index, delta));
+        }
+    }
+    best.map(|(_, _, index, delta)| match delta {
+        OutfitDelta::Apply(mut patch) => {
+            patch.preserve_visible_appearance = index + 1 != history.len();
+            OutfitDelta::Apply(patch)
+        }
+        OutfitDelta::Same => OutfitDelta::Same,
+    })
+}
+
+fn remember_outfit_snapshot(
+    history: &mut Vec<MutableOutfitSnapshot>,
+    snapshot: MutableOutfitSnapshot,
+) {
+    history.retain(|existing| existing != &snapshot);
+    if history.len() >= MAX_GAME_OUTFIT_HISTORY {
+        history.remove(0);
+    }
+    history.push(snapshot);
+}
+
+fn patch_version(patch: &OutfitPatch, replaced_tail: usize) -> u64 {
+    let mut version = 0x5348_4f50_5041_5443u64;
+    for &piece in &patch.added {
+        version = merge_hash(version, u64::from(piece.0) << 32 | u64::from(piece.1));
+    }
+    version = merge_hash(version, patch.removed.len() as u64);
+    for &(component, wardrobe) in &patch.removed {
+        version = merge_hash(version, u64::from(component) << 32 | u64::from(wardrobe));
+    }
+    merge_hash(version, replaced_tail as u64)
+}
+
+/// Remove the exact patch sources from the currently visible raw layers. Body identity, hair and
+/// make-up are never eligible as anonymous tail replacements.
+fn remove_patch_sources(pieces: &mut Pieces, selected_id: &str, patch: &OutfitPatch) -> usize {
+    let new_tail = patch
+        .tail_added
+        .iter()
+        .filter(|piece| !pieces.contains(piece))
+        .count();
+    let replace_tail = patch.replace_tail.min(new_tail);
+    let mut removed_tail = 0usize;
+    let mut index = pieces.len();
+    while index > 0 && removed_tail < replace_tail {
+        index -= 1;
+        let component = pieces[index].0;
+        let protected = is_selected_body_identity(selected_id, component)
+            || is_known_model_body(component)
+            || zrox::is_body_identity(component)
+            || is_source_beauty(component)
+            || zrox::is_makeup(component)
+            || zrox::is_tattoo(component);
+        if !protected {
+            pieces.remove(index);
+            removed_tail += 1;
+        }
+    }
+    pieces.retain(|(component, _)| {
+        is_selected_body_identity(selected_id, *component)
+            || !patch
+                .removed
+                .iter()
+                .any(|(removed, _)| removed == component)
+    });
+    removed_tail
+}
+
+fn merge_outfit_patch_layers(
+    appearance: &mut Pieces,
+    clothing: &mut Pieces,
+    current_pieces: &[(u32, u32)],
+    patch: &OutfitPatch,
+    replaced_tail: usize,
+    preserve_visible_appearance: bool,
+) -> bool {
+    for &piece in &patch.added {
+        if current_pieces.contains(&piece) {
+            continue;
+        }
+        let tail_replacement = replaced_tail > 0 && patch.tail_added.contains(&piece);
+        let mapped_slot = clothing::slot(piece.0).is_some();
+        let mapped_appearance = is_source_beauty(piece.0)
+            || zrox::is_makeup(piece.0)
+            || zrox::is_tattoo(piece.0)
+            || head_accessory_slot(piece.0).is_some()
+            || (zrox::is_wearable(piece.0)
+                && !is_guest_garment(piece.0)
+                && !is_known_model_body(piece.0));
+        // The hidden store base can differ by unrelated unclassified garment layers. Only apply
+        // an addition when its slot/category is known or its exact trailing position identifies
+        // it; otherwise it cannot be mapped safely onto a different visible outfit.
+        if preserve_visible_appearance && !tail_replacement && !mapped_slot && !mapped_appearance {
+            continue;
+        }
+        if !merge_kind_one_layer(appearance, clothing, piece) {
+            return false;
+        }
+        // Unknown native shoe hashes are absent from the decoded slot tables and therefore land
+        // in the appearance bucket above. A detected tail replacement is nevertheless a garment
+        // layer: keep it last so the composer applies it after the visible clothes instead of
+        // moving the new shoe ahead of the outfit it belongs to.
+        let protected_appearance = is_source_beauty(piece.0)
+            || zrox::is_makeup(piece.0)
+            || zrox::is_tattoo(piece.0)
+            || head_accessory_slot(piece.0).is_some();
+        if tail_replacement && !protected_appearance {
+            appearance.retain(|candidate| *candidate != piece);
+            clothing.retain(|candidate| *candidate != piece);
+            clothing.push(piece);
+        }
+    }
+    true
+}
+
+/// A selected model's own appearance, captured before original Lucia outfits add their transient
+/// layers. It is the safe baseline to restore when one of those layers changed the state of a
+/// model component.
+fn outfit_owned_appearance(
+    requested: &[(u32, u32)],
+    model_baseline: &[(u32, u32)],
+    selected_id: &str,
+) -> Pieces {
+    let mut owned = Vec::new();
+    for &piece in requested {
+        if is_selected_body_identity(selected_id, piece.0)
+            || is_known_model_body(piece.0)
+            || is_lucia_body_identity(piece.0)
+            || model_baseline.contains(&piece)
+            || owned.contains(&piece)
+        {
+            continue;
+        }
+        owned.push(piece);
+    }
+    owned
+}
+
+/// Remove appearance layers contributed by the previous original outfit or a kind-1 carried item.
+/// A model component replaced by that outfit falls back to the selected model's own native state
+/// unless the player has since chosen another state. Removable hats/jewellery are deliberately
+/// not restored: an outfit that omits them must be able to take them off.
+fn restore_previous_outfit_appearance(
+    current: &mut Pieces,
+    previous_owned: &[(u32, u32)],
+    model_baseline: &[(u32, u32)],
+    restore_absent: bool,
+) {
+    for &piece in previous_owned {
+        if !current.contains(&piece) {
+            if !restore_absent {
+                continue;
+            }
+        } else {
+            current.retain(|candidate| *candidate != piece);
+        }
+        if current.iter().any(|candidate| candidate.0 == piece.0) {
+            continue;
+        }
+        if let Some(&baseline) = model_baseline.iter().find(|candidate| {
+            candidate.0 == piece.0
+                && !is_guest_garment(candidate.0)
+                && !is_removable_model_accessory(candidate.0)
+        }) {
+            if !current.contains(&baseline) {
+                current.push(baseline);
+            }
+        }
+    }
+}
+
 /// Apply a complete original/Lucia outfit to the current model without carrying any Lucia body
 /// identity into it. Hair, brows, lashes, make-up, tattoos and accessories from the outfit replace
 /// their corresponding current-model categories; unrelated accessories stay. The selected
@@ -1262,6 +1587,10 @@ pub struct Lead {
     /// panel clicks can restore the result and its layer state without touching streaming/model
     /// request files or the game composer again.
     live_models: Mutex<Vec<LiveModelComposition>>,
+    /// Recent native game outfits for the current model. Shop previews often send a hidden base
+    /// outfit as kind 3; comparing it with earlier snapshots identifies the single slot actually
+    /// changed by the purchase without replacing the outfit the player can see.
+    game_outfit_history: Mutex<Vec<MutableOutfitSnapshot>>,
     /// Composer inputs that made no look: signature and when it failed.
     merge_failed: Mutex<Vec<(u64, std::time::Instant)>>,
     /// The Lucia's-clothes look the lead was last dressed in: given to the copies the game builds
@@ -1335,6 +1664,13 @@ pub struct Lead {
     /// replaces garments. Keeping this separate stops source hair and make-up from accumulating
     /// on every selection while still allowing a non-Mandy model to keep its own beauty.
     merge_appearance: Mutex<Pieces>,
+    /// The selected model's own appearance before any original Lucia outfit or kind-1 carried
+    /// item is layered over it.
+    model_appearance: Mutex<Pieces>,
+    /// Appearance layers owned by the last authoritative original outfit or kind-1 item. These
+    /// are replaced when that outfit changes; keeping them indefinitely made old shirts, outer
+    /// layers and backpack straps stick to every later outfit.
+    game_outfit_appearance: Mutex<Pieces>,
     merge_appearance_ready: AtomicBool,
     /// Native body/appearance of the complete model that the game actually built for this world
     /// session. Live model switches keep the same ped record, so incoming original outfits still
@@ -1399,6 +1735,7 @@ impl Lead {
             merge_made: Mutex::new(Vec::new()),
             merge_by_pieces: Mutex::new(Vec::new()),
             live_models: Mutex::new(Vec::new()),
+            game_outfit_history: Mutex::new(Vec::new()),
             merge_failed: Mutex::new(Vec::new()),
             merge_current: AtomicUsize::new(0),
             merge_hold: AtomicBool::new(false),
@@ -1426,6 +1763,8 @@ impl Lead {
             wardrobe_retry_due: Mutex::new(None),
             merge_base: Mutex::new(Vec::new()),
             merge_appearance: Mutex::new(Vec::new()),
+            model_appearance: Mutex::new(Vec::new()),
+            game_outfit_appearance: Mutex::new(Vec::new()),
             merge_appearance_ready: AtomicBool::new(false),
             session_model_presentation: Mutex::new(Vec::new()),
             merge_stale: AtomicBool::new(false),
@@ -2969,8 +3308,58 @@ impl Lead {
             // waiting for the controlled local re-application. Keep that exact pending retry;
             // cancelling and de-duplicating it on the duplicate callback left the raw outfit on
             // screen until another shop action arrived, which looked like preset/player flicker.
-            if !self.has_pending_local_reapply_for(request_key) {
+            let pending_local_reapply = self.has_pending_local_reapply_for(request_key);
+            if !pending_local_reapply {
                 self.cancel_delayed_applications_for_game_request();
+            }
+            // Shoe and clothing stores can resend their hidden base outfit as a complete kind-3
+            // look. If it differs from a recent snapshot by only a few pieces, apply that small
+            // delta over the outfit the player can actually see. Replacing the visible outfit
+            // with the hidden record is what changed denim shorts into the store's cargo pants.
+            if self.selected_model_needs_original_clothes_base() {
+                if let Some(pieces) = look_pieces(appearance) {
+                    let snapshot = mutable_outfit_snapshot(&pieces, self.selected_model_id());
+                    let delta = self
+                        .game_outfit_history
+                        .lock()
+                        .ok()
+                        .and_then(|history| best_outfit_delta(&history, &snapshot));
+                    match delta {
+                        Some(OutfitDelta::Same) if pending_local_reapply => {
+                            return nonzero_look(self.merge_current.load(Relaxed))
+                                .or_else(|| nonzero_look(ours));
+                        }
+                        Some(OutfitDelta::Same) => {
+                            if let Some(look) = self.clothes_merged(appearance, true) {
+                                return Some(look);
+                            }
+                            return nonzero_look(self.merge_current.load(Relaxed))
+                                .or_else(|| nonzero_look(ours));
+                        }
+                        Some(OutfitDelta::Apply(patch)) => {
+                            if let Some(look) =
+                                self.apply_outfit_patch_to_current(patch, Some(&pieces))
+                            {
+                                if let Ok(mut history) = self.game_outfit_history.lock() {
+                                    remember_outfit_snapshot(&mut history, snapshot);
+                                }
+                                return Some(look);
+                            }
+                            return nonzero_look(self.merge_current.load(Relaxed))
+                                .or_else(|| nonzero_look(ours));
+                        }
+                        None => {
+                            if let Some(look) = self.clothes_merged(appearance, true) {
+                                if let Ok(mut history) = self.game_outfit_history.lock() {
+                                    remember_outfit_snapshot(&mut history, snapshot);
+                                }
+                                return Some(look);
+                            }
+                            return nonzero_look(self.merge_current.load(Relaxed))
+                                .or_else(|| nonzero_look(ours));
+                        }
+                    }
+                }
             }
             // A live-selected or recorded model must never display a game clothing record by
             // itself: wardrobe and story records commonly contain garments without the selected
@@ -3068,10 +3457,30 @@ impl Lead {
     /// This must never rebuild from the selected model's untouched source look: doing so would
     /// discard the current preset, original clothes or an earlier single-item purchase.
     fn kind_one_added_to_current(&self, appearance: u64) -> Option<u64> {
-        let added = (
+        let added = vec![(
             mem::u32(appearance as usize)?,
             mem::u32(appearance as usize + 4)?,
-        );
+        )];
+        self.apply_outfit_patch_to_current(
+            OutfitPatch {
+                added,
+                removed: Vec::new(),
+                replace_tail: 0,
+                tail_added: Vec::new(),
+                preserve_visible_appearance: true,
+            },
+            None,
+        )
+    }
+
+    /// Apply a small shop delta to the outfit that is visibly active right now. The selected
+    /// model's untouched base supplies the physical identity, while the current composed look
+    /// supplies all other clothes, hair, make-up and accessories that the purchase did not alter.
+    fn apply_outfit_patch_to_current(
+        &self,
+        patch: OutfitPatch,
+        incoming_outfit: Option<&Pieces>,
+    ) -> Option<u64> {
         let selected_id = self.selected_model_id();
         let model_filed = self.current_model_filed();
         let preferred = if settings::wardrobe_preset() {
@@ -3087,56 +3496,102 @@ impl Lead {
             self.merge_current.load(Relaxed)
         };
 
-        let (base, mut current_appearance, mut clothing, order, owner_pieces) =
-            if owner_look >= 0x1_0000 {
-                let pieces = look_pieces(owner_look as u64)?;
-                let (mut base, mut current_appearance, clothing) =
-                    split_guest_layers_for_character(&pieces, selected_id);
-                let stable = self
-                    .merge_base
-                    .lock()
-                    .ok()
-                    .map(|held| held.clone())
-                    .filter(|held| {
-                        !held.is_empty()
-                            && held
-                                .iter()
-                                .filter(|(component, _)| !is_guest_garment(*component))
-                                .all(|piece| pieces.contains(piece))
-                    })
-                    .map(|mut held| {
-                        held.retain(|(component, _)| !is_guest_garment(*component));
-                        held
-                    })
-                    .unwrap_or_default();
-                if !stable.is_empty() {
-                    base = stable;
-                    current_appearance
-                        .retain(|(component, _)| !base.iter().any(|(body, _)| body == component));
-                }
-                let order = self.inherited_model_order(&pieces);
-                (base, current_appearance, clothing, order, pieces)
-            } else {
-                let pieces = self
-                    .wearing_pieces
-                    .lock()
-                    .ok()
-                    .map(|held| held.clone())
-                    .filter(|held| !held.is_empty())
-                    .or_else(|| self.current_composition_pieces().ok())?;
-                let (base, current_appearance, clothing) =
-                    split_guest_layers_for_character(&pieces, selected_id);
-                let order = self.inherited_model_order(&pieces);
-                (base, current_appearance, clothing, order, pieces)
-            };
-        if base.is_empty() || !merge_kind_one_layer(&mut current_appearance, &mut clothing, added) {
+        let mut owner_pieces = if owner_look >= 0x1_0000 {
+            look_pieces(owner_look as u64)?
+        } else {
+            self.wearing_pieces
+                .lock()
+                .ok()
+                .map(|held| held.clone())
+                .filter(|held| !held.is_empty())
+                .or_else(|| self.current_composition_pieces().ok())?
+        };
+        if owner_pieces.is_empty() {
             return nonzero_look(owner_look)
                 .or_else(|| nonzero_look(self.merge_current.load(Relaxed)));
         }
+        let replaced_tail = remove_patch_sources(&mut owner_pieces, selected_id, &patch);
+        let (mut base, mut current_appearance, mut clothing) =
+            split_guest_layers_for_character(&owner_pieces, selected_id);
+        let stable = self
+            .merge_base
+            .lock()
+            .ok()
+            .map(|held| held.clone())
+            .filter(|held| {
+                !held.is_empty()
+                    && held
+                        .iter()
+                        .filter(|(component, _)| !is_guest_garment(*component))
+                        .all(|piece| owner_pieces.contains(piece))
+            })
+            .map(|mut held| {
+                held.retain(|(component, _)| !is_guest_garment(*component));
+                held
+            })
+            .unwrap_or_default();
+        if !stable.is_empty() {
+            base = stable;
+            current_appearance
+                .retain(|(component, _)| !base.iter().any(|(body, _)| body == component));
+        }
+        if base.is_empty() {
+            return nonzero_look(owner_look)
+                .or_else(|| nonzero_look(self.merge_current.load(Relaxed)));
+        }
+        let model_baseline = self
+            .model_appearance
+            .lock()
+            .ok()
+            .map(|held| held.clone())
+            .unwrap_or_default();
+        if !patch.preserve_visible_appearance {
+            if let Some(incoming) = incoming_outfit {
+                let incoming_owned =
+                    outfit_owned_appearance(incoming, &model_baseline, selected_id);
+                let previous_owned = self
+                    .game_outfit_appearance
+                    .lock()
+                    .ok()
+                    .map(|held| held.clone())
+                    .unwrap_or_default();
+                let obsolete: Pieces = previous_owned
+                    .into_iter()
+                    .filter(|piece| !incoming_owned.contains(piece))
+                    .collect();
+                restore_previous_outfit_appearance(
+                    &mut current_appearance,
+                    &obsolete,
+                    &model_baseline,
+                    true,
+                );
+            }
+        }
+        if !merge_outfit_patch_layers(
+            &mut current_appearance,
+            &mut clothing,
+            &owner_pieces,
+            &patch,
+            replaced_tail,
+            patch.preserve_visible_appearance,
+        ) {
+            return nonzero_look(owner_look)
+                .or_else(|| nonzero_look(self.merge_current.load(Relaxed)));
+        }
+        let owned_candidates = if incoming_outfit.is_some() && !patch.preserve_visible_appearance {
+            outfit_owned_appearance(
+                incoming_outfit.unwrap_or(&patch.added),
+                &model_baseline,
+                selected_id,
+            )
+        } else {
+            patch.added.clone()
+        };
+        let order = self.inherited_model_order(&owner_pieces);
         let source_filed = mem::u32(owner_look.saturating_add(4)).unwrap_or(0);
         let filed = destination_filed(model_filed, source_filed);
         let all = merge_inherited_model_order(&order, &base, &current_appearance, &clothing);
-        let version = 0x4b49_4e44_4f4e_4501u64 ^ (u64::from(added.0) << 32) ^ u64::from(added.1);
+        let version = patch_version(&patch, replaced_tail);
         let composed = self.compose_cached(&all, filed, version, &base);
         let Some(look) = composed.look else {
             return nonzero_look(owner_look)
@@ -3148,9 +3603,11 @@ impl Lead {
         if let Ok(mut held) = self.merge_base.lock() {
             *held = base;
         }
+        let appearance_for_tracking = current_appearance.clone();
         if let Ok(mut held) = self.merge_appearance.lock() {
             *held = current_appearance;
         }
+        self.remember_game_outfit_layers(&appearance_for_tracking, &owned_candidates);
         self.merge_appearance_ready.store(true, Relaxed);
         if owner_look < 0x1_0000 || owner_pieces.is_empty() {
             self.remember_model_order(&all);
@@ -3160,7 +3617,8 @@ impl Lead {
         // Mark this as a mod-owned composition so the dress hook never calls the game's file
         // loader on the produced look. Repeated loader submissions on a composed look have
         // previously hit the game's duplicate-initialization guard.
-        self.remember_made_look((added.0, added.1, owner_look as u64), look);
+        let key_item = patch.added.first().copied().unwrap_or((0, 0));
+        self.remember_made_look((key_item.0, key_item.1, owner_look as u64), look);
         self.remember_player_look(look as u64);
         if settings::fixed_preset() {
             self.remember_user_look(look as u64);
@@ -3168,8 +3626,21 @@ impl Lead {
             self.preset_once.store(true, Relaxed);
             self.cancel_delayed_applications();
             say(format_args!(
-                "{} wears: kind-1 item {}:{:#010x} was composed over the active preset and released its lock",
-                self.name, added.0, added.1
+                "{} wears: single-item shop patch {} was composed over the active preset and released its lock",
+                self.name,
+                if patch.added.len() == 1 {
+                    format!("{}:{:#010x}", key_item.0, key_item.1)
+                } else {
+                    format!("{} items", patch.added.len())
+                }
+            ));
+        } else if replaced_tail > 0 || patch.added.len() > 1 {
+            say(format_args!(
+                "{} wears: shop delta composed over the visible outfit: added {}, removed {}, displaced tail {}",
+                self.name,
+                shown(&patch.added),
+                shown(&patch.removed),
+                replaced_tail
             ));
         }
         Some(look as u64)
@@ -3219,7 +3690,7 @@ impl Lead {
         // appearance baseline. Re-splitting the transient guest composition here misclassified a
         // live/custom model as fixed Mandy and let the game's clothing-only record replace its
         // head and hair, which showed up as a black/missing face after returning from a preset.
-        let (base, current_appearance, _, _, model_filed, selected_pieces) = match self
+        let (base, mut current_appearance, _, _, model_filed, selected_pieces) = match self
             .current_composition_layers()
         {
             Ok(layers) => {
@@ -3243,6 +3714,26 @@ impl Lead {
         // discarded, while every non-clothing appearance layer is carried over. If an older or
         // partial record has no appearance at all, retain the player's current one.
         let requested_appearance = split_requested_appearance_for_character(&pieces, "lucia");
+        if !requested_appearance.is_empty() {
+            let previous_owned = self
+                .game_outfit_appearance
+                .lock()
+                .ok()
+                .map(|held| held.clone())
+                .unwrap_or_default();
+            let model_baseline = self
+                .model_appearance
+                .lock()
+                .ok()
+                .map(|held| held.clone())
+                .unwrap_or_default();
+            restore_previous_outfit_appearance(
+                &mut current_appearance,
+                &previous_owned,
+                &model_baseline,
+                false,
+            );
+        }
         // The selected model owns the physical base. Her original game outfit contributes its
         // clothes, hair, make-up, tattoos and accessories through the same merge for every fixed
         // and recorded model. In particular, never take the earlier "native clothing match"
@@ -3253,6 +3744,7 @@ impl Lead {
             // The native wardrobe/shop record is authoritative for removable accessories. Save
             // the merged result now: the dress hook will subsequently see the composed output as
             // `merge_current`, so its remember_player_look call intentionally skips this update.
+            self.remember_game_outfit_layers(&appearance, &requested_appearance);
             if let Ok(mut held) = self.merge_appearance.lock() {
                 *held = appearance.clone();
             }
@@ -3586,6 +4078,7 @@ impl Lead {
                 let selected_id = self.selected_model_id();
                 let appearance = player_appearance_baseline(&pieces, selected_id);
                 if !appearance.is_empty() {
+                    self.remember_game_outfit_layers(&appearance, &appearance);
                     if let Ok(mut held) = self.merge_appearance.lock() {
                         *held = appearance;
                     }
@@ -4023,6 +4516,12 @@ impl Lead {
         if let Ok(mut held) = self.merge_appearance.lock() {
             *held = cached.appearance.clone();
         }
+        if let Ok(mut held) = self.model_appearance.lock() {
+            *held = cached.appearance.clone();
+        }
+        if let Ok(mut held) = self.game_outfit_appearance.lock() {
+            held.clear();
+        }
         self.merge_appearance_ready.store(true, Relaxed);
         self.clear_saved_outfit_cache();
         self.merge_current.store(cached.look, Relaxed);
@@ -4131,7 +4630,13 @@ impl Lead {
             *held = live_base;
         }
         if let Ok(mut held) = self.merge_appearance.lock() {
+            *held = live_appearance.clone();
+        }
+        if let Ok(mut held) = self.model_appearance.lock() {
             *held = live_appearance;
+        }
+        if let Ok(mut held) = self.game_outfit_appearance.lock() {
+            held.clear();
         }
         self.merge_appearance_ready.store(true, Relaxed);
         self.clear_saved_outfit_cache();
@@ -4331,6 +4836,9 @@ impl Lead {
         if let Ok(mut made) = self.merge_made.lock() {
             made.clear();
         }
+        if let Ok(mut history) = self.game_outfit_history.lock() {
+            history.clear();
+        }
         if let Ok(mut mark) = self.local_reapply_mark.lock() {
             *mark = None;
         }
@@ -4412,6 +4920,9 @@ impl Lead {
 
     fn cancel_pending_transitions(&self) {
         self.cancel_delayed_applications();
+        if let Ok(mut history) = self.game_outfit_history.lock() {
+            history.clear();
+        }
         self.clear_startup_settle();
         self.preset_once.store(false, Relaxed);
         self.preset_once_retry.store(0, Relaxed);
@@ -4424,8 +4935,41 @@ impl Lead {
             .unwrap_or_else(|e| e.into_inner());
         if !self.merge_appearance_ready.swap(true, Relaxed) {
             *held = current.clone();
+            if let Ok(mut baseline) = self.model_appearance.lock() {
+                *baseline = current;
+            }
+            if let Ok(mut owned) = self.game_outfit_appearance.lock() {
+                owned.clear();
+            }
         }
         held.clone()
+    }
+
+    fn remember_game_outfit_layers(&self, appearance: &Pieces, candidates: &Pieces) {
+        let mut baseline = self
+            .model_appearance
+            .lock()
+            .ok()
+            .map(|held| held.clone())
+            .unwrap_or_default();
+        if baseline.is_empty() {
+            baseline = self
+                .session_model_presentation
+                .lock()
+                .ok()
+                .map(|held| held.clone())
+                .unwrap_or_default();
+        }
+        let selected_id = self.selected_model_id();
+        let additions = outfit_owned_appearance(candidates, &baseline, selected_id);
+        if let Ok(mut owned) = self.game_outfit_appearance.lock() {
+            owned.retain(|piece| appearance.contains(piece) && !baseline.contains(piece));
+            for piece in additions {
+                if appearance.contains(&piece) && !owned.contains(&piece) {
+                    owned.push(piece);
+                }
+            }
+        }
     }
 
     /// Discard the current model pointers while preserving successful composer results from this
@@ -4444,6 +4988,12 @@ impl Lead {
             base.clear();
         }
         if let Ok(mut appearance) = self.merge_appearance.lock() {
+            appearance.clear();
+        }
+        if let Ok(mut appearance) = self.model_appearance.lock() {
+            appearance.clear();
+        }
+        if let Ok(mut appearance) = self.game_outfit_appearance.lock() {
             appearance.clear();
         }
         if let Ok(mut made) = self.merge_made.lock() {
@@ -7648,22 +8198,25 @@ pub fn code_ready(base: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        body_lend_offsets, body_record_can_change, body_worn_leaves_to_game, clothing,
-        clothing_part, combine_guest_appearance, combine_guest_appearance_for,
+        best_outfit_delta, body_lend_offsets, body_record_can_change, body_worn_leaves_to_game,
+        clothing, clothing_part, combine_guest_appearance, combine_guest_appearance_for,
         combine_guest_clothing, composition_has_identity, destination_filed, guest_anatomy,
         guest_beauty, is_guest_brows, is_guest_garment, is_guest_hair, is_guest_hair_accessory,
         is_guest_hair_style, is_guest_lashes, is_lucia_body_identity, keeps_mandy_source_beauty,
         known_complete_model_body, lead_custom_slot, merge_inherited_model_order,
-        merge_kind_one_layer, merge_lucia_clothes_appearance, merge_signature,
-        missing_guest_coverage, nonzero_look, normalize_mandy_body, original_outfit_layers,
-        pending_look_still_current, player_appearance_baseline, restore_bare_details,
+        merge_kind_one_layer, merge_lucia_clothes_appearance, merge_outfit_patch_layers,
+        merge_signature, missing_guest_coverage, mutable_outfit_snapshot, nonzero_look,
+        normalize_mandy_body, original_outfit_layers, outfit_delta, outfit_owned_appearance,
+        pending_look_still_current, player_appearance_baseline, remember_outfit_snapshot,
+        remove_patch_sources, restore_bare_details, restore_previous_outfit_appearance,
         restored_player_appearance, row_body_identity, same_clothing_set, selected_model_key,
         selected_model_needs_clothes_base, split_guest_layers, split_guest_layers_for,
         split_guest_layers_for_character, split_mandy_identity, split_requested_appearance,
         split_requested_appearance_for_character, startup_model_needs_settle,
-        supersedes_pending_transition, ClothingPart, HeadAccessorySlot, Lead, Pieces, BAILEY_KEY,
-        GUEST_HAIR, LOCAL_LOOK_REAPPLIES, LOCAL_LOOK_SETTLE_DELAY, MANDY_KEY, MODEL_EYEWEAR,
-        MODEL_FACECOVER, MODEL_HEADWEAR, SHARED_BODY_SKIN_LAYER, VICKI_KEY,
+        supersedes_pending_transition, ClothingPart, HeadAccessorySlot, Lead, OutfitDelta,
+        OutfitPatch, Pieces, BAILEY_KEY, GUEST_HAIR, LOCAL_LOOK_REAPPLIES, LOCAL_LOOK_SETTLE_DELAY,
+        MANDY_KEY, MODEL_EYEWEAR, MODEL_FACECOVER, MODEL_HEADWEAR, SHARED_BODY_SKIN_LAYER,
+        VICKI_KEY,
     };
     use crate::roster;
     use crate::zrox;
@@ -9170,6 +9723,286 @@ mod tests {
         assert!(clothing.contains(&(0x18b3_299a, 4)));
         assert!(!clothing.contains(&(0x2bef_8f94, 3)));
         assert!(clothing.contains(&(0x2905_7d56, 0x44e2_1c90)));
+    }
+
+    #[test]
+    fn original_outfit_changes_drop_previous_shirt_and_backpack_strap_layers() {
+        let baseline = vec![
+            (0x4f8b_73eb, 0x44e2_1c90), // selected model's own hairstyle
+            (0xbdee_046e, 0x44e2_1c90), // selected model's own face material
+        ];
+        let previous_owned = vec![
+            (0xdab7_309a, 0xd0e9_dcbf), // unclassified tropical shirt that stuck to the model
+            (0x7fc0_bfba, 0x7992_8467), // carried backpack/strap mesh
+            (0xf6b9_14eb, 0xebfd_59b5), // companion strap layer
+        ];
+        let mut current = baseline.clone();
+        current.extend_from_slice(&previous_owned);
+
+        restore_previous_outfit_appearance(&mut current, &previous_owned, &baseline, false);
+        let requested = vec![
+            (0x2165_e156, 0x9ed8_3011), // formal outer layer from the runtime log
+            (0x310c_2f19, 0x44e2_1c90), // formal inner layer from the runtime log
+        ];
+        let merged = merge_lucia_clothes_appearance(&current, &requested);
+        assert!(!merged.contains(&previous_owned[0]));
+        assert!(!merged.contains(&previous_owned[1]));
+        assert!(!merged.contains(&previous_owned[2]));
+        assert!(merged.contains(&baseline[0]));
+        assert!(merged.contains(&baseline[1]));
+        assert!(merged.contains(&requested[0]));
+        assert!(merged.contains(&requested[1]));
+
+        let owned = outfit_owned_appearance(&requested, &baseline, "mandy");
+        assert_eq!(owned, requested);
+    }
+
+    #[test]
+    fn outfit_cleanup_restores_native_hair_but_never_removed_native_hat() {
+        let hair = 0x4f8b_73eb;
+        let hat = 0x8853_b124;
+        let baseline = vec![(hair, 1), (hat, 1)];
+        let previous_owned = vec![(hair, 2), (hat, 2)];
+        let mut current = previous_owned.clone();
+        restore_previous_outfit_appearance(&mut current, &previous_owned, &baseline, false);
+        assert!(current.contains(&(hair, 1)));
+        assert!(!current.contains(&(hair, 2)));
+        assert!(!current.contains(&(hat, 1)));
+        assert!(!current.contains(&(hat, 2)));
+    }
+
+    #[test]
+    fn authoritative_delta_keeps_unclassified_new_shirt_but_store_patch_ignores_it() {
+        let tee = (0x1234_5678, 0x8765_4321);
+        let patch = OutfitPatch {
+            added: vec![tee],
+            removed: Vec::new(),
+            replace_tail: 0,
+            tail_added: Vec::new(),
+            preserve_visible_appearance: false,
+        };
+        let mut appearance = Vec::new();
+        let mut clothing = Vec::new();
+        assert!(merge_outfit_patch_layers(
+            &mut appearance,
+            &mut clothing,
+            &[],
+            &patch,
+            0,
+            false
+        ));
+        assert!(appearance.contains(&tee));
+
+        let mut store_appearance = Vec::new();
+        let mut store_clothing = Vec::new();
+        assert!(merge_outfit_patch_layers(
+            &mut store_appearance,
+            &mut store_clothing,
+            &[],
+            &patch,
+            0,
+            true
+        ));
+        assert!(store_appearance.is_empty());
+        assert!(store_clothing.is_empty());
+    }
+
+    #[test]
+    fn kind_three_shoe_preview_changes_only_the_visible_shoes() {
+        // Captured from protagonist-swap.log on 2026-12-17: the shoe shop sent a hidden
+        // tropical-outfit base at 15:39:28 and again at 15:40:32. Between those snaps only the
+        // trailing shoe component changed (8ab62d01 -> 7cdc6b56), plus a middle accessory that
+        // the player's visible white-top outfit already had.
+        let hidden_before = vec![
+            (0xda41_b1ae, 0x44e2_1c90),
+            (0x9342_c964, 0x44e2_1c90),
+            (0xadb2_06b7, 0x44e2_1c90),
+            (0x9a20_772d, 0x44e2_1c90),
+            (0x806b_7d17, 0x44e2_1c90),
+            (0x2d33_8191, 0x44e2_1c90),
+            (0x4f8b_73eb, 0x44e2_1c90),
+            (0xe321_3548, 0x44e2_1c90),
+            (0xc803_c0b1, 0x44e2_1c90),
+            (0x776b_20b8, 0x44e2_1c90),
+            (0xcd31_8bac, 0x44e2_1c90),
+            (0x21bb_b052, 0x44e2_1c90),
+            (0x4f4a_1246, 0x44e2_1c90),
+            (0xd224_0e19, 0x44e2_1c90),
+            (0xf800_af82, 0x44e2_1c90),
+            (0x6e37_4980, 0x44e2_1c90),
+            (0xecac_6fce, 0x44e2_1c90),
+            (0xdab7_309a, 0xd0e9_dcbf),
+            (0x5d85_91e7, 0x0ca9_532a),
+            (0x8ab6_2d01, 0x1e2f_0834),
+        ];
+        let mut hidden_after = hidden_before.clone();
+        hidden_after.remove(hidden_after.len() - 1);
+        hidden_after.insert(hidden_after.len() - 6, (0xbcb9_eef9, 0x44e2_1c90));
+        hidden_after.push((0x7cdc_6b56, 0x1e2f_0834));
+        let previous = mutable_outfit_snapshot(&hidden_before, "mandy");
+        let current = mutable_outfit_snapshot(&hidden_after, "mandy");
+        let OutfitDelta::Apply(patch) =
+            outfit_delta(&previous, &current).expect("single-slot shop delta")
+        else {
+            panic!("a changed shoe must not be classified as an identical outfit");
+        };
+        assert_eq!(patch.replace_tail, 1);
+        assert_eq!(patch.tail_added, vec![(0x7cdc_6b56, 0x1e2f_0834)]);
+        assert!(patch.removed.contains(&(0x8ab6_2d01, 0x1e2f_0834)));
+
+        // The player is visibly wearing the white crop top and denim shorts, not the hidden
+        // tropical outfit used by the store.
+        let mut visible = vec![
+            (0xda41_b1ae, 0x44e2_1c90),
+            (0x9342_c964, 0x44e2_1c90),
+            (0xadb2_06b7, 0x44e2_1c90),
+            (0x9a20_772d, 0x44e2_1c90),
+            (0x806b_7d17, 0x44e2_1c90),
+            (0x2d33_8191, 0x44e2_1c90),
+            (0x4f8b_73eb, 0x44e2_1c90),
+            (0xe321_3548, 0x44e2_1c90),
+            (0xc803_c0b1, 0x44e2_1c90),
+            (0x776b_20b8, 0x44e2_1c90),
+            (0xcd31_8bac, 0x44e2_1c90),
+            (0x21bb_b052, 0x44e2_1c90),
+            (0xe043_fc8f, 0x44e2_1c90),
+            (0xf7b4_7268, 0x44e2_1c90),
+            (0xbcb9_eef9, 0x44e2_1c90),
+            (0x00f9_06ae, 0x44e2_1c90),
+            (0xeaf0_2d25, 0x1e2f_0834),
+        ];
+        let replaced = remove_patch_sources(&mut visible, "mandy", &patch);
+        assert_eq!(replaced, 1);
+        assert!(!visible
+            .iter()
+            .any(|(component, _)| *component == 0xeaf0_2d25));
+        assert!(visible
+            .iter()
+            .any(|(component, _)| *component == 0xf7b4_7268));
+        assert!(visible
+            .iter()
+            .any(|(component, _)| *component == 0x00f9_06ae));
+        let (_, mut appearance, mut clothing) = split_guest_layers_for(&visible, true);
+        assert!(merge_outfit_patch_layers(
+            &mut appearance,
+            &mut clothing,
+            &visible,
+            &patch,
+            replaced,
+            true
+        ));
+        assert!(appearance
+            .iter()
+            .chain(clothing.iter())
+            .any(|piece| *piece == (0x00f9_06ae, 0x44e2_1c90)));
+        assert!(appearance
+            .iter()
+            .chain(clothing.iter())
+            .any(|piece| *piece == (0xf7b4_7268, 0x44e2_1c90)));
+        assert!(!appearance.contains(&(0x7cdc_6b56, 0x1e2f_0834)));
+        assert_eq!(clothing.last(), Some(&(0x7cdc_6b56, 0x1e2f_0834)));
+        assert!(!appearance
+            .iter()
+            .chain(clothing.iter())
+            .any(|(component, _)| *component == 0x8ab6_2d01));
+        assert!(!appearance
+            .iter()
+            .chain(clothing.iter())
+            .any(|(component, _)| *component == 0xdab7_309a));
+
+        // The next preview in the same log removed an unrelated middle layer and appended two
+        // unclassified native layers. Neither has a safe visible slot, so they must not leak into
+        // the white-top outfit merely because the hidden preview base changed.
+        let mut hidden_next = hidden_after.clone();
+        hidden_next.retain(|(component, _)| *component != 0xd224_0e19);
+        hidden_next.push((0x9192_8f85, 0x44e2_1c90));
+        hidden_next.push((0x18cd_978d, 0x44e2_1c90));
+        let next = mutable_outfit_snapshot(&hidden_next, "mandy");
+        let OutfitDelta::Apply(next_patch) =
+            outfit_delta(&current, &next).expect("follow-up preview delta")
+        else {
+            panic!("the preview changed and must be inspected");
+        };
+        assert_eq!(next_patch.replace_tail, 0);
+        let before = (appearance.clone(), clothing.clone());
+        assert!(merge_outfit_patch_layers(
+            &mut appearance,
+            &mut clothing,
+            &visible,
+            &next_patch,
+            0,
+            true
+        ));
+        assert_eq!((appearance, clothing), before);
+    }
+
+    #[test]
+    fn shop_delta_history_ignores_echoes_and_rejects_whole_outfit_changes() {
+        let tropical = vec![
+            (0xda41_b1ae, 0x44e2_1c90),
+            (0x5350_5781, 0x44e2_1c90),
+            (0xdab7_309a, 0xd0e9_dcbf),
+            (0x5d85_91e7, 0x0ca9_532a),
+            (0x8ab6_2d01, 0x1e2f_0834),
+        ];
+        let white = vec![
+            (0xda41_b1ae, 0x44e2_1c90),
+            (0x5350_5781, 0x44e2_1c90),
+            (0xe043_fc8f, 0x44e2_1c90),
+            (0xf7b4_7268, 0x44e2_1c90),
+            (0x00f9_06ae, 0x44e2_1c90),
+            (0xeaf0_2d25, 0x1e2f_0834),
+        ];
+        let tropical = mutable_outfit_snapshot(&tropical, "mandy");
+        let white = mutable_outfit_snapshot(&white, "mandy");
+        assert_eq!(outfit_delta(&tropical, &tropical), Some(OutfitDelta::Same));
+        assert_eq!(outfit_delta(&tropical, &white), None);
+
+        let mut history = vec![tropical.clone()];
+        remember_outfit_snapshot(&mut history, white.clone());
+        assert_eq!(best_outfit_delta(&history, &tropical), None);
+        let mut changed = tropical.clone();
+        changed.order.pop();
+        changed.order.push((0x7cdc_6b56, 0x1e2f_0834));
+        let delta = best_outfit_delta(&history, &changed);
+        assert!(matches!(
+            delta,
+            Some(OutfitDelta::Apply(OutfitPatch {
+                replace_tail: 1,
+                preserve_visible_appearance: true,
+                ..
+            }))
+        ));
+        let latest_only = vec![tropical.clone()];
+        let visible_change = best_outfit_delta(&latest_only, &changed);
+        assert!(matches!(
+            visible_change,
+            Some(OutfitDelta::Apply(OutfitPatch {
+                preserve_visible_appearance: false,
+                ..
+            }))
+        ));
+        remember_outfit_snapshot(&mut history, tropical.clone());
+        assert_eq!(history.last(), Some(&tropical));
+        assert_eq!(
+            best_outfit_delta(&history, &tropical),
+            Some(OutfitDelta::Same)
+        );
+    }
+
+    #[test]
+    fn tail_replacement_never_removes_selected_body_or_hair() {
+        let mut visible = vec![(0x9a20_772d, 0x44e2_1c90), (0x4f8b_73eb, 0x44e2_1c90)];
+        let before = visible.clone();
+        let patch = OutfitPatch {
+            added: vec![(0x7cdc_6b56, 0x1e2f_0834)],
+            removed: Vec::new(),
+            replace_tail: 1,
+            tail_added: vec![(0x7cdc_6b56, 0x1e2f_0834)],
+            preserve_visible_appearance: true,
+        };
+        assert_eq!(remove_patch_sources(&mut visible, "mandy", &patch), 0);
+        assert_eq!(visible, before);
     }
 
     #[test]

@@ -1,5 +1,15 @@
-Development notes for MandyLove++ 0.1 (internal alpha 3.06.33), authored by Alter and based on the Protagonist Swap Mod by Sweet-Victory (https://github.com/Sweet-Victory/protagonist-swap-mod). It provides selectable Mandy / original Lucia / Vicki / Bailey models, wardrobe presets, and six player-recorded custom-model slots.
+Development notes for MandyLove++ 0.1.1 (internal alpha 3.06.34), authored by Alter and based on the Protagonist Swap Mod by Sweet-Victory (https://github.com/Sweet-Victory/protagonist-swap-mod). It provides selectable Mandy / original Lucia / Vicki / Bailey models, wardrobe presets, and six player-recorded custom-model slots.
 Build: cargo build --release (Rust, windows-sys 0.61.2 only). The output target\release\protagonist_swap.dll is the mod: winmm.dll beside larp.exe, mandy-love.asi in VISE's plugins folder, or mandy-love.dll in Darner's mods folder.
+Alpha 3.06.34 fixes single-item shop previews and sticky original-Lucia outfit layers observed in
+the 16:17-16:29 runtime log. Shoe-store kind-3 snapshots are compared with a bounded history of
+native snapshots; when only a small slot delta changed, that delta is composed over the currently
+visible outfit instead of exposing the hidden store base. Original Lucia outfit appearance is now
+tracked separately from the selected model baseline. When an authoritative outfit changes, old
+outfit-owned appearance layers are removed and native model layers are restored where needed.
+This prevents tropical shirts, crop tops, formal jackets and backpack straps from remaining on
+later outfits. Raw echoes are recognized only while their controlled local re-application is
+pending, so returning to the same outfit later still works. All 113 release unit tests pass.
+
 Alpha 3.06.33 fixes the regressions observed in the 3.06.32 runtime log. Prefetching all ten
 model cards at once overwhelmed the game's outfit streaming and could leave custom models with
 zero decoded pieces; it also warmed Bailey with the previous character's look index. Model

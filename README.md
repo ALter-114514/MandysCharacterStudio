@@ -1,4 +1,4 @@
-# MandyLove++ 0.1
+# MandyLove++ 0.1.1
 
 **An in-game character, wardrobe-preset, and custom-model manager for the Xbox build of GTA VI 1.0.2.1, hosted through VISE-compatible runtimes such as VODKA.**
 
@@ -214,7 +214,7 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ## 中文
 
-**MandyLove++ 0.1 是一个面向 GTA VI Xbox 1.0.2.1 版本、运行于 VODKA 等 VISE 兼容运行时的游戏内角色、衣柜预设与自定义模型管理 Mod。**
+**MandyLove++ 0.1.1 是一个面向 GTA VI Xbox 1.0.2.1 版本、运行于 VODKA 等 VISE 兼容运行时的游戏内角色、衣柜预设与自定义模型管理 Mod。**
 
 **项目作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514)  
 **项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改  

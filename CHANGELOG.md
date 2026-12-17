@@ -2,6 +2,27 @@
 
 All notable changes to MandyLove++ are documented here.
 
+## 0.1.1 — 2026-12-17
+
+Corresponds to internal build `alpha 3.06.34`.
+
+### Fixed
+
+- Shoe-shop kind-3 previews now extract the changed slot from the hidden base outfit instead of
+  replacing the outfit the player is visibly wearing.
+- Original Lucia outfit changes now remove transient appearance layers from the previous outfit,
+  preventing old shirts, crop tops, formal layers, and backpack straps from sticking to later
+  outfits.
+- Selected model hair, face, skin, and body layers remain protected when transient outfit layers
+  are replaced.
+- Duplicate raw outfit echoes are recognized only while their controlled local re-application is
+  pending, so returning to the same outfit later still works.
+
+### Verification
+
+- 113 Rust release unit tests passed.
+- Luau companion script static validation passed.
+
 ## 0.1.0 — 2026-12-17
 
 Initial public GitHub release, corresponding to internal build `alpha 3.06.33`.
