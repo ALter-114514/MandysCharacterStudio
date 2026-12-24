@@ -7,7 +7,7 @@
 - Added a double-click installer entry point with VODKA folder selection, while preserving the existing PowerShell parameters for scripted installs.
 - Updated bilingual installation instructions.
 
-All notable changes to MandyLove++ are documented here.
+All notable changes to Mandy's Character Studio (formerly MandyLove++) are documented here.
 
 ## 0.1.41
 

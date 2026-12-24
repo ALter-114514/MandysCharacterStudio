@@ -79,14 +79,14 @@ $dll = Find-FirstFile @(
     (Join-Path $PSScriptRoot "mandy-love.dll"),
     (Join-Path $repoRoot "bin\MandyLovePlusPlus\mandy-love.dll"),
     (Join-Path $repoRoot "target\release\protagonist_swap.dll")
-) "MandyLove++ DLL"
+) "Mandy's Character Studio DLL"
 
 $pdb = Find-FirstFile @(
     $PdbPath,
     (Join-Path (Split-Path -Parent $dll) "mandy-love.pdb"),
     (Join-Path (Split-Path -Parent $dll) "protagonist_swap.pdb"),
     (Join-Path $repoRoot "bin\MandyLovePlusPlus\mandy-love.pdb")
-) "MandyLove++ PDB" $false
+) "Mandy's Character Studio PDB" $false
 
 $script = Find-FirstFile @(
     $ScriptPath,
@@ -100,7 +100,7 @@ $targetDll = Join-Path $modsDir "mandy-love.dll"
 $targetPdb = Join-Path $modsDir "mandy-love.pdb"
 $targetScript = Join-Path $scriptsDir "mandy_live_preview.luau"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$backupRoot = Join-Path $vodkaRoot "mod-backups\MandyLovePlusPlus-before-$timestamp"
+$backupRoot = Join-Path $vodkaRoot "mod-backups\MandysCharacterStudio-before-$timestamp"
 
 $backupTargets = @(
     @{ Source = $targetDll; Relative = "mods\mandy-love.dll" },

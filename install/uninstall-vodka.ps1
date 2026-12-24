@@ -30,7 +30,7 @@ if ($running.Count -gt 0) {
 $modsDir = Join-Path $vodkaRoot "mods"
 $scriptsDir = Join-Path $vodkaRoot "scripts"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$backupRoot = Join-Path $vodkaRoot "mod-backups\removed-MandyLovePlusPlus-$timestamp"
+$backupRoot = Join-Path $vodkaRoot "mod-backups\removed-MandysCharacterStudio-$timestamp"
 
 $targets = @(
     @{ Source = (Join-Path $modsDir "mandy-love.dll"); Relative = "mods\mandy-love.dll" },
@@ -56,12 +56,12 @@ foreach ($item in $targets) {
     }
 }
 
-Write-Host "MandyLove++ uninstalled."
+Write-Host "Mandy's Character Studio uninstalled."
 Write-Host "  Moved files: $moved"
 if ($moved -gt 0) {
     Write-Host "  Recoverable backup: $backupRoot"
 } else {
-    Write-Host "  No MandyLove++ runtime files were found."
+    Write-Host "  No Mandy's Character Studio runtime files were found."
 }
 if (-not $IncludeConfig) {
     Write-Host "Configuration, custom slots, logs, and saves were preserved."

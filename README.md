@@ -1,12 +1,12 @@
 # Mandy's Character Studio
 
-*Formerly MandyLove++ (repository and runtime filenames remain unchanged for compatibility).*
+*Formerly MandyLove++ (runtime filenames remain unchanged for compatibility).*
 
 **Current source and public release: v0.1.42**
 
 An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI Xbox build 1.0.2.1**, running through a **VISE-compatible host such as VODKA**.
 
-[Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) · [Issues and bug reports](https://github.com/ALter-114514/MandyLovePlusPlus/issues) · [Source](https://github.com/ALter-114514/MandyLovePlusPlus)
+[Releases](https://github.com/ALter-114514/MandysCharacterStudio/releases) · [Issues and bug reports](https://github.com/ALter-114514/MandysCharacterStudio/issues) · [Source](https://github.com/ALter-114514/MandysCharacterStudio)
 
 > **Release:** The **v0.1.42** release package includes the current source changes, Windows installer, DLL, debug symbols, and required Luau companion script.
 
@@ -42,7 +42,7 @@ An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI 
 - **Persistent settings:** model locks, custom slots, fallback outfits, and wardrobe presets are stored as stable hashes rather than process addresses.
 - **Hotkey:** press `=` to open or close the panel. VODKA's `F9` performance overlay and `F10` settings menu remain untouched.
 - **Panel input isolation:** the mod blocks game input while the panel is open; behavior depends on the host runtime and should be reported if it fails.
-- **No backpack/carried-item logic:** MandyLove++ does not track, preserve, re-attach, or compose game-owned backpack, strap, parachute, or mission-prop layers; those remain entirely under the original game logic.
+- **No backpack/carried-item logic:** Mandy's Character Studio does not track, preserve, re-attach, or compose game-owned backpack, strap, parachute, or mission-prop layers; those remain entirely under the original game logic.
 
 ### Known compatibility limits
 
@@ -71,7 +71,7 @@ No game files are included. You must own and install a legitimate copy of the ga
 
 ### Install from a GitHub release
 
-Download the **v0.1.42** [release ZIP](https://github.com/ALter-114514/MandyLovePlusPlus/releases). It contains the tested DLL, debug symbols, Luau companion script, bilingual documentation, and one-click installer. To build from source instead, follow the steps below.
+Download the **v0.1.42** [release ZIP](https://github.com/ALter-114514/MandysCharacterStudio/releases). It contains the tested DLL, debug symbols, Luau companion script, bilingual documentation, and one-click installer. To build from source instead, follow the steps below.
 
 After extracting the package, close the game and VODKA, then double-click `install\Install-Mandy.bat`. Choose the VODKA folder—the one containing `vodka.exe`—in the folder picker. No command-line path needs to be copied or edited.
 
@@ -116,8 +116,8 @@ git --version
 #### 2. Clone and test
 
 ```powershell
-git clone https://github.com/ALter-114514/MandyLovePlusPlus.git
-cd MandyLovePlusPlus
+git clone https://github.com/ALter-114514/MandysCharacterStudio.git
+cd MandysCharacterStudio
 cargo fmt --check
 cargo test --release -- --test-threads=1
 ```
@@ -146,7 +146,7 @@ The repository's checked-in script is already validated before release. If you e
 ### Use
 
 1. Start VODKA and load a save after the world has finished loading.
-2. Press `=` to open the MandyLove++ panel.
+2. Press `=` to open the Mandy's Character Studio panel.
 3. Open the **Models** tab to select Mandy, original Lucia, Vicki, Bailey, or a saved custom slot.
    - Single-click selects a card.
    - Double-click the card or click **应用所选模型** (Apply selected model).
@@ -212,13 +212,13 @@ Manual uninstall:
 
 - **Project author and maintainer:** Alter ([@ALter-114514](https://github.com/ALter-114514)).
 - **Base project:** [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) by Sweet-Victory.
-- **MandyLove++ changes:** the character panel, Mandy-focused model flow, custom slots, wardrobe-preset catalogue, bilingual documentation, and subsequent maintenance in this repository were created or updated by Alter.
+- **Mandy's Character Studio changes:** the character panel, Mandy-focused model flow, custom slots, wardrobe-preset catalogue, bilingual documentation, and subsequent maintenance in this repository were created or updated by Alter.
 - **Future updates:** changes published in this repository are maintained by Alter unless a release note explicitly states otherwise.
 - **Not affiliated with Rockstar Games, Take-Two Interactive, VISE, VODKA, LARP, or the upstream authors.**
 
 ### Third-party references and credits
 
-These projects are sources or references, not the authors of MandyLove++:
+These projects are sources or references, not the authors of Mandy's Character Studio:
 
 - **Sweet-Victory / Protagonist Swap Mod** — upstream codebase and hook architecture.
 - **KLVS and Z-ROX contributors** — Z-ROX wardrobe tables, item classifications, port methods, and attribution terms. Required credit: **“KLVS and Z-ROX”**; see `NOTICE-Z-ROX.md`.
@@ -227,7 +227,7 @@ These projects are sources or references, not the authors of MandyLove++:
 
 ### License
 
-MandyLove++ is distributed under **GPL-3.0-or-later**. See `LICENSE` and `NOTICE-Z-ROX.md`.
+Mandy's Character Studio is distributed under **GPL-3.0-or-later**. See `LICENSE` and `NOTICE-Z-ROX.md`.
 
 Upstream portions retain their original copyrights and notices. Every redistributed copy or modified version must keep the applicable GPL notices and the **“KLVS and Z-ROX”** attribution required by `NOTICE-Z-ROX.md`.
 
@@ -237,9 +237,9 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 **当前源码与公开版：v0.1.42**
 
-MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
+Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
 
-[发布包](https://github.com/ALter-114514/MandyLovePlusPlus/releases) · [问题反馈](https://github.com/ALter-114514/MandyLovePlusPlus/issues) · [源码仓库](https://github.com/ALter-114514/MandyLovePlusPlus)
+[发布包](https://github.com/ALter-114514/MandysCharacterStudio/releases) · [问题反馈](https://github.com/ALter-114514/MandysCharacterStudio/issues) · [源码仓库](https://github.com/ALter-114514/MandysCharacterStudio)
 
 **作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514) · **项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改
 
@@ -269,7 +269,7 @@ MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VIS
 - **持久化设置：** 模型选择、自定义槽、备用服装和衣柜预设使用稳定哈希保存，不保存进程地址。
 - **面板按键：** 按 `=` 打开或关闭面板。VODKA 的 `F9` 帧率显示和 `F10` 设置菜单不受影响。
 - **面板输入隔离：** 面板打开时 Mod 会阻止游戏输入；效果取决于运行时，如失效请反馈。
-- **不处理背包/携带物：** MandyLove++ 不跟踪、不保存、不重新附加也不合成游戏自带的背包、背带、降落伞或任务道具外观层，这些内容完全交回游戏原逻辑处理。
+- **不处理背包/携带物：** Mandy's Character Studio 不跟踪、不保存、不重新附加也不合成游戏自带的背包、背带、降落伞或任务道具外观层，这些内容完全交回游戏原逻辑处理。
 
 ### 已知兼容性限制
 
@@ -298,7 +298,7 @@ MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VIS
 
 ### 使用 GitHub Release 安装
 
-请从 [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) 下载 **v0.1.42** 发布 ZIP。压缩包包含已测试 DLL、调试符号、Luau 配套脚本、双语文档和一键安装器。也可以按下文自行从源码构建。
+请从 [Releases](https://github.com/ALter-114514/MandysCharacterStudio/releases) 下载 **v0.1.42** 发布 ZIP。压缩包包含已测试 DLL、调试符号、Luau 配套脚本、双语文档和一键安装器。也可以按下文自行从源码构建。
 
 解压安装包后，先完全关闭游戏与 VODKA，再双击 `install\Install-Mandy.bat`。在弹出的目录选择器中选取包含 `vodka.exe` 的 VODKA 文件夹；不必复制或手动输入路径。
 
@@ -343,8 +343,8 @@ git --version
 #### 2. 克隆并运行测试
 
 ```powershell
-git clone https://github.com/ALter-114514/MandyLovePlusPlus.git
-cd MandyLovePlusPlus
+git clone https://github.com/ALter-114514/MandysCharacterStudio.git
+cd MandysCharacterStudio
 cargo fmt --check
 cargo test --release -- --test-threads=1
 ```
@@ -373,7 +373,7 @@ target\release\protagonist_swap.pdb
 ### 使用方法
 
 1. 启动 VODKA，读取存档，等待世界完成加载。
-2. 按 `=` 打开 MandyLove++ 面板。
+2. 按 `=` 打开 Mandy's Character Studio 面板。
 3. 在**模型**页选择 Mandy、原版露西亚、Vicki、Bailey 或已保存的自定义槽。
    - 单击为选中。
    - 双击模型卡片，或点击 **应用所选模型**。
@@ -438,13 +438,13 @@ powershell -ExecutionPolicy Bypass -File .\install\uninstall-vodka.ps1 -VodkaPat
 
 - **项目作者与维护者：** Alter（[@ALter-114514](https://github.com/ALter-114514)）。
 - **基础项目：** Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod)。
-- **MandyLove++ 后续修改：** 角色面板、Mandy 模型流程、自定义槽、300 套衣柜预设、双语文档以及本仓库后续维护由 Alter 完成。
+- **Mandy's Character Studio 后续修改：** 角色面板、Mandy 模型流程、自定义槽、300 套衣柜预设、双语文档以及本仓库后续维护由 Alter 完成。
 - **后续更新：** 除非 Release 说明另有声明，本仓库后续更新均由 Alter 维护。
 - **与 Rockstar Games、Take-Two Interactive、VISE、VODKA、LARP 及各上游作者无隶属关系。**
 
 ### 第三方来源与参考
 
-以下项目是代码、表格或方法的来源与参考，并非 MandyLove++ 的作者：
+以下项目是代码、表格或方法的来源与参考，并非 Mandy's Character Studio 的作者：
 
 - **Sweet-Victory / Protagonist Swap Mod**：上游代码与 Hook 架构。
 - **KLVS and Z-ROX 贡献者**：Z-ROX 服装表、物品分类、移植方法与署名要求。必须保留署名 **“KLVS and Z-ROX”**；详见 `NOTICE-Z-ROX.md`。
@@ -453,6 +453,6 @@ powershell -ExecutionPolicy Bypass -File .\install\uninstall-vodka.ps1 -VodkaPat
 
 ### 许可证
 
-MandyLove++ 采用 **GPL-3.0-or-later** 发布。详见 `LICENSE` 与 `NOTICE-Z-ROX.md`。
+Mandy's Character Studio 采用 **GPL-3.0-or-later** 发布。详见 `LICENSE` 与 `NOTICE-Z-ROX.md`。
 
 上游代码保留原有版权与说明。任何再分发或修改版本都必须保留适用的 GPL 声明，以及 `NOTICE-Z-ROX.md` 要求的 **“KLVS and Z-ROX”** 署名。

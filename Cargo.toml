@@ -4,7 +4,7 @@ version = "0.1.42"
 edition = "2021"
 description = "Mandy's Character Studio: character, wardrobe, and saved-appearance manager for GTA VI 1.0.2.1"
 authors = ["Alter (@ALter-114514)"]
-repository = "https://github.com/ALter-114514/MandyLovePlusPlus"
+repository = "https://github.com/ALter-114514/MandysCharacterStudio"
 license = "GPL-3.0-or-later"
 publish = false
 
