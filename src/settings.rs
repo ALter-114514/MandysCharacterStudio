@@ -29,6 +29,10 @@ pub const USER_PRESET_START: usize = NATIVE_PRESET_SLOTS;
 pub const USER_PRESET_SLOTS: usize = 9;
 pub const PRESET_SLOTS: usize = NATIVE_PRESET_SLOTS + USER_PRESET_SLOTS;
 
+pub fn is_player_preset_slot(index: usize) -> bool {
+    (USER_PRESET_START..PRESET_SLOTS).contains(&index)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Wardrobe {
     Off,
@@ -104,6 +108,9 @@ static LOOK: [AtomicUsize; LEADS] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 /// Lucia herself does not), Jason's 1.
 static WARDROBE: [AtomicU8; LEADS] = [AtomicU8::new(2), AtomicU8::new(1)];
 static RESTORE: AtomicBool = AtomicBool::new(false);
+/// The panel language is user-facing UI state, independent of game appearance settings.
+/// 0 = Simplified Chinese (the existing default), 1 = English.
+static UI_LANGUAGE: AtomicU8 = AtomicU8::new(0);
 /// "Swap places" (alpha 1.3): the character a lead plays as is shown as that lead wherever the
 /// game has them, so that no scene shows the same character twice. On by default in the
 /// Mandy-only build (Mandy's own story scenes show Lucia in her place).
@@ -116,6 +123,9 @@ const PRESET_USER: u8 = 0;
 const PRESET_MANDY: u8 = 1;
 const PRESET_WARDROBE: u8 = 2;
 static PRESET_KIND: AtomicU8 = AtomicU8::new(PRESET_USER);
+/// A remembered panel selection is only an active clothing override after an explicit panel
+/// action. It is deliberately session-local, so a save load always starts from its native outfit.
+static PRESET_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The selected mod-side wardrobe slot (`lucia_preset_slot`).
 static WARDROBE_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// Mandy's nine imported native outfits, in `lucia_native_preset_1` through `_9`.
@@ -123,10 +133,11 @@ static NATIVE_PRESETS: Mutex<Vec<Option<SavedOutfit>>> = Mutex::new(Vec::new());
 /// The player's nine persistent outfits. The full slot vector keeps indices 10-18 compatible
 /// with the 18-slot UI, while Mandy's slots are kept in `NATIVE_PRESETS`.
 static USER_PRESETS: Mutex<Vec<Option<SavedOutfit>>> = Mutex::new(Vec::new());
-/// The player's explicit default clothes. Only stable component hashes are stored, so clicking
-/// "恢复默认服装" works after a restart and never writes a process address to disk.
+/// The player's saved fallback clothes. Only stable component hashes are stored, so "设为默认"
+/// and "切换衣服" survive a restart without writing a process address to disk. This value is never
+/// auto-applied at world start; original game clothes keep priority until an explicit action.
 static DEFAULT_OUTFIT: Mutex<Option<SavedOutfit>> = Mutex::new(None);
-/// One of the six player-recorded full-appearance slots. These are applied through the game's
+/// One of the player-recorded full-appearance slots. These are applied through the game's
 /// composer on top of the current safe player skeleton instead of hot-swapping model records.
 static CUSTOM_MODEL: AtomicUsize = AtomicUsize::new(0);
 
@@ -140,30 +151,65 @@ pub fn lucia_clothes() -> bool {
     LUCIA_CLOTHES.load(Relaxed)
 }
 
+pub fn ui_is_english() -> bool {
+    UI_LANGUAGE.load(Relaxed) == 1
+}
+
+fn parse_ui_language(value: &str) -> Option<u8> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "chinese" | "0" => Some(0),
+        "en" | "english" | "1" => Some(1),
+        _ => None,
+    }
+}
+
+/// Toggle the panel language and persist it without touching model or outfit choices.
+pub fn toggle_ui_language() -> bool {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = UI_LANGUAGE.load(Relaxed);
+    UI_LANGUAGE.store(u8::from(previous == 0), Relaxed);
+    if save() {
+        true
+    } else {
+        UI_LANGUAGE.store(previous, Relaxed);
+        false
+    }
+}
+
 /// Whether one of Mandy's untouched outfits is isolated from the user's current outfit.
 pub fn native_preset() -> bool {
-    PRESET_KIND.load(Relaxed) == PRESET_MANDY
+    PRESET_ACTIVE.load(Relaxed) && PRESET_KIND.load(Relaxed) == PRESET_MANDY
 }
 
 /// Whether a saved mod-side wardrobe slot is being shown.
 pub fn wardrobe_preset() -> bool {
-    PRESET_KIND.load(Relaxed) == PRESET_WARDROBE
+    PRESET_ACTIVE.load(Relaxed) && PRESET_KIND.load(Relaxed) == PRESET_WARDROBE
 }
 
 /// Whether either kind of fixed preset owns the visible outfit.
 pub fn fixed_preset() -> bool {
-    PRESET_KIND.load(Relaxed) != PRESET_USER
+    PRESET_ACTIVE.load(Relaxed) && PRESET_KIND.load(Relaxed) != PRESET_USER
 }
 
 /// Kind and slot together, for the every-frame change detector.
 pub fn preset_state() -> (u8, usize) {
-    let kind = PRESET_KIND.load(Relaxed);
+    let kind = if PRESET_ACTIVE.load(Relaxed) {
+        PRESET_KIND.load(Relaxed)
+    } else {
+        PRESET_USER
+    };
     let slot = if kind == PRESET_WARDROBE {
         wardrobe_slot() + 1
     } else {
         0
     };
     (kind, slot)
+}
+
+/// A new world/save always begins with the game's own outfit. The persisted slot selection stays
+/// visible in the panel, but must be clicked again before it can override native clothes.
+pub fn deactivate_preset_for_world() {
+    PRESET_ACTIVE.store(false, Relaxed);
 }
 
 pub fn wardrobe_slot() -> usize {
@@ -205,7 +251,19 @@ pub fn user_preset(index: usize) -> Option<SavedOutfit> {
 }
 
 pub fn user_preset_filled(index: usize) -> bool {
-    user_preset(index).is_some()
+    if index >= PRESET_SLOTS {
+        return false;
+    }
+    let slots = if is_native_slot(index) {
+        &NATIVE_PRESETS
+    } else {
+        &USER_PRESETS
+    };
+    slots
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(index)
+        .is_some_and(Option::is_some)
 }
 
 /// Fill one empty Mandy-native slot. The caller supplies the exact slot so importing outfit 2
@@ -213,12 +271,16 @@ pub fn user_preset_filled(index: usize) -> bool {
 /// touched.
 pub fn import_native_preset(index: usize, outfit: &SavedOutfit) -> bool {
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let changed = {
+    let (changed, previous) = {
         let mut slots = NATIVE_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
-        store_native_preset(&mut slots, index, outfit)
+        let previous = slots.get(index).cloned().flatten();
+        (store_native_preset(&mut slots, index, outfit), previous)
     };
-    if changed {
-        save();
+    if changed && !save() {
+        let mut slots = NATIVE_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_native_slots(&mut slots);
+        slots[index] = previous;
+        return false;
     }
     changed
 }
@@ -243,41 +305,51 @@ pub fn default_outfit() -> Option<SavedOutfit> {
         .clone()
 }
 
-pub fn save_default_outfit(outfit: SavedOutfit) -> bool {
-    if outfit.pieces.is_empty() {
-        return false;
-    }
-    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    *DEFAULT_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(outfit);
-    save()
-}
-
-/// 0 means a normal fixed protagonist; 1..=6 means one of the player's live-recorded models.
+/// 0 means a normal fixed protagonist; subsequent values are 1-based custom slots.
 pub fn custom_model() -> Option<usize> {
     CUSTOM_MODEL
         .load(Relaxed)
         .checked_sub(1)
-        .filter(|slot| *slot < 6)
+        .filter(|slot| *slot < crate::photos::SLOTS.len())
+}
+
+fn parse_custom_model(value: &str) -> Option<usize> {
+    if matches!(value, "off" | "none" | "0" | "") {
+        Some(0)
+    } else {
+        value
+            .strip_prefix("custom")
+            .unwrap_or(value)
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=crate::photos::SLOTS.len()).contains(n))
+    }
 }
 
 /// Select a custom model and leave every clothing preset in the same atomic file write. A fixed
 /// character selection uses the same rule through [`select_character`]; splitting the two writes
 /// would let the once-a-second reloader observe `lucia_custom_model = 0` in between.
-fn apply_custom_model_with_user_preset(slot: Option<usize>) -> (usize, u8) {
-    let value = slot.map_or(0, |index| index.min(5) + 1);
+fn apply_custom_model_with_user_preset(slot: Option<usize>) -> (usize, u8, bool) {
+    let value = slot.map_or(0, |index| index + 1);
     let previous_custom = CUSTOM_MODEL.swap(value, Relaxed);
     let previous_preset = PRESET_KIND.swap(PRESET_USER, Relaxed);
-    (previous_custom, previous_preset)
+    let previous_active = PRESET_ACTIVE.swap(false, Relaxed);
+    (previous_custom, previous_preset, previous_active)
 }
 
 pub fn select_custom_model_with_user_preset(slot: Option<usize>) -> bool {
+    if slot.is_some_and(|i| i >= crate::photos::SLOTS.len()) {
+        return false;
+    }
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let (previous_custom, previous_preset) = apply_custom_model_with_user_preset(slot);
+    let (previous_custom, previous_preset, previous_active) =
+        apply_custom_model_with_user_preset(slot);
     if save() {
         true
     } else {
         CUSTOM_MODEL.store(previous_custom, Relaxed);
         PRESET_KIND.store(previous_preset, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
         false
     }
 }
@@ -356,6 +428,7 @@ pub fn select_character(lead: usize, id: &str) -> bool {
     let previous_restore = RESTORE.load(Relaxed);
     let previous_body = BODY[lead].load(Relaxed);
     let previous_preset = PRESET_KIND.load(Relaxed);
+    let previous_active = PRESET_ACTIVE.load(Relaxed);
     let previous_swapped = SWAPPED[lead].load(Relaxed);
     let previous_custom = CUSTOM_MODEL.load(Relaxed);
     CHARACTER[lead].store(index, Relaxed);
@@ -363,6 +436,7 @@ pub fn select_character(lead: usize, id: &str) -> bool {
     RESTORE.store(false, Relaxed);
     BODY[lead].store(character(lead).key != 0, Relaxed);
     PRESET_KIND.store(PRESET_USER, Relaxed);
+    PRESET_ACTIVE.store(false, Relaxed);
     if lead == 0 {
         CUSTOM_MODEL.store(0, Relaxed);
     }
@@ -377,6 +451,7 @@ pub fn select_character(lead: usize, id: &str) -> bool {
         RESTORE.store(previous_restore, Relaxed);
         BODY[lead].store(previous_body, Relaxed);
         PRESET_KIND.store(previous_preset, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
         SWAPPED[lead].store(previous_swapped, Relaxed);
         if lead == 0 {
             CUSTOM_MODEL.store(previous_custom, Relaxed);
@@ -422,13 +497,17 @@ const HEAD: &str = "\
 ; The Protagonist Swap mod, multi-character build (no menu). Read again every second while the game runs: edit, save, it applies.
 ; mod: on, or off (both leads as the game has them; set off, save and load once before removing the mod).
 ; lucia = lucia, mandy, vicki, or bailey. These are the four supported fixed models.
-; The protagonist panel also has six player-recorded custom model slots. They are applied as a
+; The protagonist panel also has thirty player-recorded custom model slots. They are applied as a
 ; complete safe appearance over the current player skeleton, and live switch without a reload.
-; Use the Set Default button in the clothes panel, then Restore Default to return immediately.
+; Use Toggle Outfit to switch between the selected model's native clothes and the player's
+; currently worn clothes. Set Default supplies the player-side fallback when the model's native
+; outfit is already being worn.
 ; lucia_look: the selected character's ordinary wardrobe look.
 ; wardrobe: off (always the look above) or on (the game's wardrobe, barber and shops on Mandy).
 ; lucia_clothes: on, Lucia's own outfits (the save's, the story's) go on Mandy's body, clothes only (needs wardrobe = on); off, Mandy's own outfit in their place.
-; lucia_preset: user, mandy_1 through mandy_9, or wardrobe_1 through wardrobe_18.
+; lucia_preset: remembers the last panel slot. It is NOT auto-applied on startup or save load;
+; the game's original outfit stays visible until the player clicks a panel preset in that world.
+; ui_language: zh (default) or en; the panel also has a language toggle.
 ; Mandy's nine native clothes are an ADDITIVE preset list. They never replace, intercept or
 ; rename any of the game's original Saved-outfit rows.
 ; The mod-side panel has 18 persistent slots: wardrobe_1 through wardrobe_9 are Mandy's native
@@ -437,7 +516,8 @@ const HEAD: &str = "\
 ; to appear first. Mandy may carry the source look's hair, brows, lashes and classified make-up.
 ; Press = over the game to open the translated modal panel; select a slot, then click
 ; “Apply selected outfit” or double-click the slot.
-; Applying does not lock the outfit: the game's wardrobe remains free to change it afterwards.
+; Applying activates that preset for the current world; changing clothes in the game wardrobe,
+; switching models, or loading a save returns clothing priority to the game's original outfit.
 ; F9 remains Vodka's performance overlay and F10 remains Vodka's menu.
 ; lucia_preset_slot: the selected wardrobe preset number, 1 through 18.
 ; lucia_native_preset_1 ... _9: Mandy's native clothes imported as stable hashes.
@@ -448,8 +528,9 @@ const HEAD: &str = "\
 ; lucia_body: theirs builds Lucia from Mandy's complete model and skeleton while lending Lucia's
 ; identity, voice, melee, health, stamina and focus to that record. own keeps the appearance-only
 ; model. Change it, save the file, then load a save. jason_body stays own in this build.
-; lucia_default_outfit: stable hashes of the user's default clothes (never runtime addresses).
-; lucia_custom_model: 0 for a fixed model, or 1 through 6 for a live-recorded appearance slot.
+; lucia_default_outfit: legacy default outfit, preserved for compatibility.
+; It never auto-overrides the save's original clothing at startup or model rebuild.
+; lucia_custom_model: 0 for a fixed model, or 1 through 30 for a live-recorded appearance slot.
 ; lucia_was_swapped, jason_was_swapped: kept by the mod (yes once that lead has played as someone else: only then is their own look given back).
 ";
 
@@ -462,8 +543,9 @@ pub fn file() -> Option<PathBuf> {
 fn text_now() -> String {
     let head: String = HEAD.lines().map(|l| format!("{l}\r\n")).collect();
     let mut text = format!(
-        "{head}mod = {}\r\nlucia = {}\r\nlucia_look = {}\r\nlucia_preset = {}\r\nlucia_preset_slot = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_custom_model = {}\r\nlucia_default_outfit = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\n",
+        "{head}mod = {}\r\nui_language = {}\r\nlucia = {}\r\nlucia_look = {}\r\nlucia_preset = {}\r\nlucia_preset_slot = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_custom_model = {}\r\nlucia_default_outfit = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\n",
         if restore() { "off" } else { "on" },
+        if ui_is_english() { "en" } else { "zh" },
         character(0).id,
         look(0),
         preset_text(),
@@ -502,8 +584,9 @@ fn text_now() -> String {
 
 fn summary() -> String {
     format!(
-        "settings: mod {}, Lucia as {} look {}, preset {}, custom model {}, wardrobe slot {}, wardrobe {:?}, Lucia's clothes {}, Jason as {} look {}, wardrobe {:?}, swap places {}",
+        "settings: mod {}, UI language {}, Lucia as {} look {}, preset {}, custom model {}, wardrobe slot {}, wardrobe {:?}, Lucia's clothes {}, Jason as {} look {}, wardrobe {:?}, swap places {}",
         if restore() { "OFF" } else { "ON" },
+        if ui_is_english() { "English" } else { "Chinese" },
         character(0).name,
         look(0),
         preset_text(),
@@ -535,68 +618,143 @@ fn preset_text() -> String {
 /// Leave Mandy's isolated native presets and let the saved/user wardrobe outfit take over again.
 /// Clothing presets are independent from the selected protagonist model, so this must never clear
 /// `CUSTOM_MODEL`; only an explicit model choice may change which model owns the body.
-pub fn select_user_preset() {
+pub fn select_user_preset() -> bool {
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    PRESET_KIND.store(PRESET_USER, Relaxed);
-    save();
+    let previous = PRESET_KIND.swap(PRESET_USER, Relaxed);
+    let previous_active = PRESET_ACTIVE.swap(false, Relaxed);
+    if !save() {
+        PRESET_KIND.store(previous, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
+        false
+    } else {
+        true
+    }
 }
 
 /// Put one of Mandy's native looks on once without leaving a fixed-preset lock behind. The
 /// selected look is stored as Lucia's current look, but `lucia_preset` stays `user`, so the
 /// game's own wardrobe, shops and saved outfits can change the visible clothes afterwards. This
 /// one-shot clothing action must not change the selected fixed or custom model.
-pub fn select_native_look_once(index: usize) {
+#[cfg(test)]
+pub fn select_native_look_once(index: usize) -> bool {
     let index = index.min(NATIVE_PRESET_SLOTS - 1);
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    LOOK[0].store(index, Relaxed);
-    WARDROBE_SLOT.store(index, Relaxed);
-    PRESET_KIND.store(PRESET_USER, Relaxed);
-    save();
+    let previous_look = LOOK[0].swap(index, Relaxed);
+    let previous_slot = WARDROBE_SLOT.swap(index, Relaxed);
+    let previous_kind = PRESET_KIND.swap(PRESET_USER, Relaxed);
+    let previous_active = PRESET_ACTIVE.swap(false, Relaxed);
+    if !save() {
+        LOOK[0].store(previous_look, Relaxed);
+        WARDROBE_SLOT.store(previous_slot, Relaxed);
+        PRESET_KIND.store(previous_kind, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
+        false
+    } else {
+        true
+    }
 }
 
 /// Select and activate one of the mod-side wardrobe slots when it has an outfit. An empty slot
 /// only changes the selected number, so the visible user outfit is never blanked while browsing.
 /// Like every clothing action, it preserves the currently selected fixed or custom model.
-pub fn select_wardrobe_preset(index: usize) {
+pub fn select_wardrobe_preset(index: usize) -> bool {
     let index = index.min(PRESET_SLOTS - 1);
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    WARDROBE_SLOT.store(index, Relaxed);
-    if user_preset_filled(index) {
-        PRESET_KIND.store(PRESET_WARDROBE, Relaxed);
+    let previous_slot = WARDROBE_SLOT.swap(index, Relaxed);
+    let previous_kind = PRESET_KIND.load(Relaxed);
+    let previous_active = PRESET_ACTIVE.load(Relaxed);
+    // Selecting an empty slot must also leave an older fixed preset; otherwise the old preset's
+    // lock remains active while the UI says the new slot is selected.
+    let kind = wardrobe_preset_kind(index);
+    PRESET_KIND.store(kind, Relaxed);
+    PRESET_ACTIVE.store(kind != PRESET_USER, Relaxed);
+    if !save() {
+        WARDROBE_SLOT.store(previous_slot, Relaxed);
+        PRESET_KIND.store(previous_kind, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
+        false
+    } else {
+        true
     }
-    save();
 }
 
-/// Save the current outfit into a slot and make it the selected preset.
-#[allow(dead_code)]
-pub fn save_user_preset(index: usize, outfit: SavedOutfit) {
-    let index = index.clamp(USER_PRESET_START, PRESET_SLOTS - 1);
+fn wardrobe_preset_kind(index: usize) -> u8 {
+    if user_preset_filled(index) {
+        PRESET_WARDROBE
+    } else {
+        PRESET_USER
+    }
+}
+
+/// Store an outfit without altering the active outfit, preset selection, or model.
+pub fn record_player_outfit(index: usize, outfit: SavedOutfit) -> bool {
+    if !is_player_preset_slot(index) || outfit.pieces.is_empty() {
+        return false;
+    }
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    {
+    let previous = {
         let mut slots = USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
         ensure_slots(&mut slots);
-        slots[index] = Some(outfit);
+        slots[index].replace(outfit)
+    };
+    if save() {
+        true
+    } else {
+        USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner())[index] = previous;
+        false
     }
-    WARDROBE_SLOT.store(index, Relaxed);
-    PRESET_KIND.store(PRESET_WARDROBE, Relaxed);
-    save();
+}
+
+/// Save the current outfit into a slot and make it the selected preset (legacy entry point).
+#[allow(dead_code)]
+pub fn save_user_preset(index: usize, outfit: SavedOutfit) -> bool {
+    let index = index.clamp(USER_PRESET_START, PRESET_SLOTS - 1);
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = {
+        let mut slots = USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_slots(&mut slots);
+        slots[index].replace(outfit)
+    };
+    let previous_slot = WARDROBE_SLOT.swap(index, Relaxed);
+    let previous_kind = PRESET_KIND.swap(PRESET_WARDROBE, Relaxed);
+    let previous_active = PRESET_ACTIVE.swap(true, Relaxed);
+    if !save() {
+        USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner())[index] = previous;
+        WARDROBE_SLOT.store(previous_slot, Relaxed);
+        PRESET_KIND.store(previous_kind, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
+        false
+    } else {
+        true
+    }
 }
 
 /// Remove a slot. If it was on screen, return to the captured current user outfit.
 #[allow(dead_code)]
-pub fn clear_user_preset(index: usize) {
+pub fn clear_user_preset(index: usize) -> bool {
     let index = index.clamp(USER_PRESET_START, PRESET_SLOTS - 1);
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    {
+    let previous_outfit = {
         let mut slots = USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
         ensure_slots(&mut slots);
-        slots[index] = None;
-    }
-    WARDROBE_SLOT.store(index, Relaxed);
-    if wardrobe_preset() {
+        slots[index].take()
+    };
+    let previous_slot = WARDROBE_SLOT.swap(index, Relaxed);
+    let previous_kind = PRESET_KIND.load(Relaxed);
+    let previous_active = PRESET_ACTIVE.load(Relaxed);
+    if previous_kind == PRESET_WARDROBE {
         PRESET_KIND.store(PRESET_USER, Relaxed);
+        PRESET_ACTIVE.store(false, Relaxed);
     }
-    save();
+    if !save() {
+        USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner())[index] = previous_outfit;
+        WARDROBE_SLOT.store(previous_slot, Relaxed);
+        PRESET_KIND.store(previous_kind, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
+        false
+    } else {
+        true
+    }
 }
 
 fn ensure_slots(slots: &mut Vec<Option<SavedOutfit>>) {
@@ -665,16 +823,45 @@ fn parse_outfit(value: &str) -> Option<SavedOutfit> {
     if matches!(value, "off" | "none" | "0" | "") {
         return None;
     }
+    const MAX_OUTFIT_VALUE_LEN: usize = 4096;
+    const MAX_OUTFIT_PIECES: usize = 128;
+    if value.len() > MAX_OUTFIT_VALUE_LEN {
+        return None;
+    }
     let (filed, pieces) = value.split_once('|')?;
-    let hex32 = |s: &str| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+    if pieces.contains('|') {
+        return None;
+    }
+    let hex32 = |s: &str| {
+        let s = s.trim();
+        let s = s
+            .strip_prefix("0x")
+            .or_else(|| s.strip_prefix("0X"))
+            .unwrap_or(s);
+        (!s.is_empty() && s.len() <= 8)
+            .then(|| u32::from_str_radix(s, 16).ok())
+            .flatten()
+    };
     let filed = hex32(filed)?;
-    let pieces: Vec<ClothingPiece> = pieces
-        .split(',')
-        .filter_map(|piece| {
+    if filed == 0 {
+        return None;
+    }
+    let tokens: Vec<_> = pieces.split(',').collect();
+    if tokens.is_empty() || tokens.len() > MAX_OUTFIT_PIECES {
+        return None;
+    }
+    let pieces: Vec<ClothingPiece> = tokens
+        .into_iter()
+        .map(|piece| {
             let (component, wardrobe) = piece.trim().split_once(':')?;
-            Some((hex32(component)?, hex32(wardrobe)?))
+            if wardrobe.contains(':') {
+                return None;
+            }
+            let component = hex32(component)?;
+            let wardrobe = hex32(wardrobe)?;
+            (component != 0 && wardrobe != 0).then_some((component, wardrobe))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     (!pieces.is_empty()).then_some(SavedOutfit { filed, pieces })
 }
 
@@ -693,6 +880,7 @@ pub fn reload() -> Option<String> {
     // `lucia_preset = mandy_N` is authoritative for the selected native look. It is applied
     // after all lines so a nearby `lucia_look` can never override it by file order.
     let mut preset_selection: Option<u8> = None;
+    let mut preset_look_selection: Option<usize> = None;
     let mut wardrobe_slot_selection: Option<usize> = None;
     let mut character_selection: Option<usize> = None;
     let mut look_selection = false;
@@ -711,6 +899,11 @@ pub fn reload() -> Option<String> {
         let named = |lead: usize| named_character_index(lead, &v);
         match k.as_str() {
             "mod" => RESTORE.store(matches!(v.as_str(), "off" | "0"), Relaxed),
+            "ui_language" | "language" => {
+                if let Some(language) = parse_ui_language(&v) {
+                    UI_LANGUAGE.store(language, Relaxed);
+                }
+            }
             "wardrobe" | "lucia_wardrobe" => WARDROBE[0].store(
                 match v.as_str() {
                     // "on" is what "auto" was (and "auto" is still read): the menu has
@@ -730,38 +923,39 @@ pub fn reload() -> Option<String> {
             ),
             "swap_places" => PLACES.store(matches!(v.as_str(), "on" | "1"), Relaxed),
             "lucia_clothes" => LUCIA_CLOTHES.store(!matches!(v.as_str(), "off" | "0"), Relaxed),
-            "lucia_preset" | "preset" => match v.as_str() {
-                "user" | "off" | "0" => preset_selection = Some(PRESET_USER),
-                "mandy" | "native" | "on" => {
-                    preset_selection = Some(PRESET_MANDY);
-                }
-                _ => {
-                    if let Some(n) = v
-                        .strip_prefix("wardrobe_")
-                        .or_else(|| v.strip_prefix("user_"))
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .filter(|n| (1..=PRESET_SLOTS).contains(n))
-                    {
-                        WARDROBE_SLOT.store(n - 1, Relaxed);
-                        if user_preset_filled(n - 1) {
-                            preset_selection = Some(PRESET_WARDROBE);
-                        } else {
-                            preset_selection = Some(PRESET_USER);
-                        }
-                        continue;
-                    }
-                    if let Some(n) = v
-                        .strip_prefix("mandy_")
-                        .or_else(|| v.strip_prefix("mandy"))
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .filter(|n| (1..=9).contains(n))
-                    {
-                        LOOK[0].store(n - 1, Relaxed);
-                        look_selection = true;
+            "lucia_preset" | "preset" => {
+                preset_look_selection = None;
+                match v.as_str() {
+                    "user" | "off" | "0" => preset_selection = Some(PRESET_USER),
+                    "mandy" | "native" | "on" => {
                         preset_selection = Some(PRESET_MANDY);
                     }
+                    _ => {
+                        if let Some(n) = v
+                            .strip_prefix("wardrobe_")
+                            .or_else(|| v.strip_prefix("user_"))
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .filter(|n| (1..=PRESET_SLOTS).contains(n))
+                        {
+                            WARDROBE_SLOT.store(n - 1, Relaxed);
+                            // Slot contents may appear later in the same INI read. Resolve whether
+                            // the locked preset is valid only after all slot lines have been parsed.
+                            preset_selection = Some(PRESET_WARDROBE);
+                            continue;
+                        }
+                        if let Some(n) = v
+                            .strip_prefix("mandy_")
+                            .or_else(|| v.strip_prefix("mandy"))
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .filter(|n| (1..=9).contains(n))
+                        {
+                            look_selection = true;
+                            preset_look_selection = Some(n - 1);
+                            preset_selection = Some(PRESET_MANDY);
+                        }
+                    }
                 }
-            },
+            }
             "lucia_preset_slot" => {
                 if let Some(n) = number.filter(|n| (1..=PRESET_SLOTS).contains(n)) {
                     wardrobe_slot_selection = Some(n - 1);
@@ -769,15 +963,7 @@ pub fn reload() -> Option<String> {
             }
             "lucia_default_outfit" => parsed_default = parse_outfit(&v),
             "lucia_custom_model" => {
-                custom_selection = if matches!(v.as_str(), "off" | "none" | "0" | "") {
-                    Some(0)
-                } else {
-                    v.strip_prefix("custom")
-                        .unwrap_or(&v)
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| (1..=6).contains(n))
-                };
+                custom_selection = parse_custom_model(&v);
             }
             "lucia_body" => BODY[0].store(v == "theirs", Relaxed),
             "jason_body" => BODY[1].store(v == "theirs", Relaxed),
@@ -863,6 +1049,19 @@ pub fn reload() -> Option<String> {
             kind
         };
         PRESET_KIND.store(kind, Relaxed);
+        if kind == PRESET_USER || RESTORE.load(Relaxed) {
+            PRESET_ACTIVE.store(false, Relaxed);
+        }
+    }
+    if RESTORE.load(Relaxed) {
+        PRESET_ACTIVE.store(false, Relaxed);
+    }
+    if preset_selection == Some(PRESET_MANDY) {
+        if let Some(look) = preset_look_selection {
+            // Apply after every ordinary `lucia_look` line so the preset wins regardless of
+            // ordering in a hand-edited file.
+            LOOK[0].store(look, Relaxed);
+        }
     }
     // A file of an earlier version, or one written by hand, with a character for Lucia: she has
     // played as someone else. Kept in the file from here on.
@@ -919,12 +1118,13 @@ fn save() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_custom_model_with_user_preset, consume_first_entry, ensure_slots,
-        named_character_index, outfit_value, parse_outfit, preset_storage_for_key, roster,
-        select_native_look_once, select_user_preset, select_wardrobe_preset, slot_label,
-        store_native_preset, PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
-        NATIVE_PRESET_SLOTS, PRESET_KIND, PRESET_SLOTS, PRESET_USER, USER_PRESET_START,
-        WARDROBE_SLOT,
+        apply_custom_model_with_user_preset, consume_first_entry, deactivate_preset_for_world,
+        ensure_slots, named_character_index, outfit_value, parse_outfit, parse_ui_language,
+        preset_state, preset_storage_for_key, roster, select_native_look_once, select_user_preset,
+        select_wardrobe_preset, slot_label, store_native_preset, wardrobe_preset,
+        wardrobe_preset_kind, PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
+        NATIVE_PRESET_SLOTS, PRESET_ACTIVE, PRESET_KIND, PRESET_SLOTS, PRESET_USER,
+        PRESET_WARDROBE, USER_PRESETS, USER_PRESET_START, WARDROBE_SLOT,
     };
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -933,6 +1133,18 @@ mod tests {
         FIRST_ENTRY_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(consume_first_entry());
         assert!(!consume_first_entry());
+    }
+
+    #[test]
+    fn custom_model_slot_parser_keeps_legacy_ids_and_accepts_thirty() {
+        for (number, (id, _, _)) in crate::photos::SLOTS.iter().enumerate() {
+            assert_eq!(super::parse_custom_model(id), Some(number + 1));
+            assert_eq!(crate::photos::slot(id), Some(number));
+        }
+        assert_eq!(super::parse_custom_model("30"), Some(30));
+        assert_eq!(super::parse_custom_model("off"), Some(0));
+        assert_eq!(super::parse_custom_model("custom31"), None);
+        assert_eq!(super::parse_custom_model("custom00"), None);
     }
 
     #[test]
@@ -945,6 +1157,7 @@ mod tests {
         let _ = crate::SELF_PATH.set(temp.join("mandy-love.dll"));
         let previous_custom = CUSTOM_MODEL.swap(4, Relaxed);
         let previous_preset = PRESET_KIND.swap(PRESET_USER, Relaxed);
+        let previous_active = PRESET_ACTIVE.swap(false, Relaxed);
         let previous_look = LOOK[0].swap(3, Relaxed);
         let previous_slot = WARDROBE_SLOT.swap(5, Relaxed);
 
@@ -954,19 +1167,80 @@ mod tests {
         assert_eq!(CUSTOM_MODEL.load(Relaxed), 4);
         select_wardrobe_preset(10);
         assert_eq!(CUSTOM_MODEL.load(Relaxed), 4);
+        let slot = super::PRESET_SLOTS - 1;
+        let old_outfit = super::user_preset(slot);
+        let outfit = SavedOutfit {
+            filed: 1,
+            pieces: vec![(1, 2)],
+        };
+        let held = super::preset_state();
+        assert!(!super::record_player_outfit(0, outfit.clone()));
+        assert!(!super::record_player_outfit(slot + 1, outfit.clone()));
+        assert!(super::record_player_outfit(slot, outfit.clone()));
+        assert_eq!(super::user_preset(slot), Some(outfit));
+        assert_eq!(super::preset_state(), held);
+        assert_eq!(CUSTOM_MODEL.load(Relaxed), 4);
+        USER_PRESETS.lock().unwrap()[slot] = old_outfit;
 
         apply_custom_model_with_user_preset(Some(2));
         assert_eq!(CUSTOM_MODEL.load(Relaxed), 3);
         assert_eq!(PRESET_KIND.load(Relaxed), PRESET_USER);
+        assert!(!PRESET_ACTIVE.load(Relaxed));
         apply_custom_model_with_user_preset(None);
         assert_eq!(CUSTOM_MODEL.load(Relaxed), 0);
         assert_eq!(PRESET_KIND.load(Relaxed), PRESET_USER);
+        assert!(!PRESET_ACTIVE.load(Relaxed));
 
         CUSTOM_MODEL.store(previous_custom, Relaxed);
         PRESET_KIND.store(previous_preset, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
         LOOK[0].store(previous_look, Relaxed);
         WARDROBE_SLOT.store(previous_slot, Relaxed);
         let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn selecting_an_empty_wardrobe_slot_releases_a_stale_fixed_preset_kind() {
+        let _held = super::FILE.lock().unwrap();
+        let index = USER_PRESET_START;
+        let previous = {
+            let mut slots = USER_PRESETS.lock().unwrap();
+            ensure_slots(&mut slots);
+            slots[index].take()
+        };
+        assert_eq!(wardrobe_preset_kind(index), PRESET_USER);
+        {
+            let mut slots = USER_PRESETS.lock().unwrap();
+            slots[index] = Some(SavedOutfit {
+                filed: 0x1234_5678,
+                pieces: vec![(0x00f9_06ae, 0x44e2_1c90)],
+            });
+        }
+        assert_ne!(wardrobe_preset_kind(index), PRESET_USER);
+        USER_PRESETS.lock().unwrap()[index] = previous;
+    }
+
+    #[test]
+    fn remembered_panel_selection_stays_inactive_until_clicked_again() {
+        let _held = super::FILE.lock().unwrap();
+        let previous_kind = PRESET_KIND.load(Relaxed);
+        let previous_active = PRESET_ACTIVE.load(Relaxed);
+        let previous_slot = WARDROBE_SLOT.load(Relaxed);
+
+        PRESET_KIND.store(PRESET_WARDROBE, Relaxed);
+        PRESET_ACTIVE.store(true, Relaxed);
+        WARDROBE_SLOT.store(11, Relaxed);
+        assert!(wardrobe_preset());
+        assert_eq!(preset_state(), (PRESET_WARDROBE, 12));
+
+        deactivate_preset_for_world();
+        assert!(!wardrobe_preset());
+        assert_eq!(preset_state(), (PRESET_USER, 0));
+        assert_eq!(WARDROBE_SLOT.load(Relaxed), 11);
+
+        PRESET_KIND.store(previous_kind, Relaxed);
+        PRESET_ACTIVE.store(previous_active, Relaxed);
+        WARDROBE_SLOT.store(previous_slot, Relaxed);
     }
 
     #[test]
@@ -985,6 +1259,14 @@ mod tests {
         assert_eq!(parse_outfit("off"), None);
         assert_eq!(parse_outfit("df0a8938|"), None);
         assert_eq!(parse_outfit("not-an-outfit"), None);
+        assert_eq!(parse_outfit("df0a8938|da41b1ae:44e21c90,broken"), None);
+        assert_eq!(parse_outfit("df0a8938|da41b1ae:44e21c90,"), None);
+        assert_eq!(parse_outfit("df0a8938|00000000:44e21c90"), None);
+        assert_eq!(parse_outfit("00000000|da41b1ae:44e21c90"), None);
+        assert_eq!(
+            parse_outfit(&format!("df0a8938|{}", "a".repeat(4097))),
+            None
+        );
         assert_eq!(outfit_value(None), "off");
         assert_eq!(PRESET_SLOTS, 18);
     }
@@ -997,6 +1279,15 @@ mod tests {
         assert_eq!(slot_label(8), "Mandy 原版套装 9/9");
         assert_eq!(slot_label(9), "我的套装 1/9");
         assert_eq!(slot_label(17), "我的套装 9/9");
+    }
+
+    #[test]
+    fn ui_language_parser_accepts_both_languages_and_keeps_unknown_values() {
+        assert_eq!(parse_ui_language("zh"), Some(0));
+        assert_eq!(parse_ui_language("ZH-CN"), Some(0));
+        assert_eq!(parse_ui_language("en"), Some(1));
+        assert_eq!(parse_ui_language("English"), Some(1));
+        assert_eq!(parse_ui_language("auto"), None);
     }
 
     #[test]

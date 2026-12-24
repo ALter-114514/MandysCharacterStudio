@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$VodkaPath,
+    [string]$VodkaPath = "",
 
     [string]$DllPath = "",
     [string]$PdbPath = "",
@@ -9,6 +8,21 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+function Get-Sha256([string]$Path) {
+    $resolved = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
+    $stream = [System.IO.File]::OpenRead($resolved)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-", "")
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
 
 function Resolve-VodkaRoot([string]$Path) {
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction Stop
@@ -30,14 +44,33 @@ function Find-FirstFile([string[]]$Candidates, [string]$Label, [bool]$Required =
     return ""
 }
 
-$vodkaRoot = Resolve-VodkaRoot $VodkaPath
+$vodkaRoot = ""
+if ($VodkaPath) {
+    $vodkaRoot = Resolve-VodkaRoot $VodkaPath
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+    $picker.Description = "Select the VODKA folder (the folder containing vodka.exe)."
+    $picker.ShowNewFolderButton = $false
+    try {
+        if ($picker.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+            Write-Host "Installation cancelled. No files were changed."
+            exit 0
+        }
+        $VodkaPath = $picker.SelectedPath
+    } finally {
+        $picker.Dispose()
+    }
+    $vodkaRoot = Resolve-VodkaRoot $VodkaPath
+}
 if (-not (Test-Path -LiteralPath (Join-Path $vodkaRoot "vodka.exe") -PathType Leaf)) {
     throw "vodka.exe was not found in $vodkaRoot"
 }
 
-$running = @(Get-Process -Name vodka, vodka-launcher -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name vodka, vodka-launcher, game_scarlett_master -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
-    throw "Close VODKA before installing. Running PID(s): $($running.Id -join ', ')"
+    $names = ($running | ForEach-Object { "{0} (PID {1})" -f $_.ProcessName, $_.Id }) -join ", "
+    throw "Close VODKA and the game before installing. Running process(es): $names"
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -94,13 +127,13 @@ if ($pdb) {
 }
 Copy-Item -LiteralPath $script -Destination $targetScript -Force
 
-$sourceHash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-$targetHash = (Get-FileHash -LiteralPath $targetDll -Algorithm SHA256).Hash
+$sourceHash = Get-Sha256 $dll
+$targetHash = Get-Sha256 $targetDll
 if ($sourceHash -ne $targetHash) {
     throw "Installed DLL hash verification failed."
 }
 
-Write-Host "MandyLove++ installed successfully."
+Write-Host "Mandy's Character Studio installed successfully."
 Write-Host "  DLL:        $targetDll"
 Write-Host "  Luau:       $targetScript"
 Write-Host "  SHA-256:    $targetHash"

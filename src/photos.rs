@@ -5,13 +5,37 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-pub const SLOTS: [(&str, &str, &str); 6] = [
+pub const SLOTS: [(&str, &str, &str); 30] = [
     ("custom01", "自定义模型 1", "现场扫描女性并保存"),
     ("custom02", "自定义模型 2", "现场扫描女性并保存"),
     ("custom03", "自定义模型 3", "现场扫描女性并保存"),
     ("custom04", "自定义模型 4", "现场扫描女性并保存"),
     ("custom05", "自定义模型 5", "现场扫描女性并保存"),
     ("custom06", "自定义模型 6", "现场扫描女性并保存"),
+    ("custom07", "自定义模型 7", "自定义槽"),
+    ("custom08", "自定义模型 8", "自定义槽"),
+    ("custom09", "自定义模型 9", "自定义槽"),
+    ("custom10", "自定义模型 10", "自定义槽"),
+    ("custom11", "自定义模型 11", "自定义槽"),
+    ("custom12", "自定义模型 12", "自定义槽"),
+    ("custom13", "自定义模型 13", "自定义槽"),
+    ("custom14", "自定义模型 14", "自定义槽"),
+    ("custom15", "自定义模型 15", "自定义槽"),
+    ("custom16", "自定义模型 16", "自定义槽"),
+    ("custom17", "自定义模型 17", "自定义槽"),
+    ("custom18", "自定义模型 18", "自定义槽"),
+    ("custom19", "自定义模型 19", "自定义槽"),
+    ("custom20", "自定义模型 20", "自定义槽"),
+    ("custom21", "自定义模型 21", "自定义槽"),
+    ("custom22", "自定义模型 22", "自定义槽"),
+    ("custom23", "自定义模型 23", "自定义槽"),
+    ("custom24", "自定义模型 24", "自定义槽"),
+    ("custom25", "自定义模型 25", "自定义槽"),
+    ("custom26", "自定义模型 26", "自定义槽"),
+    ("custom27", "自定义模型 27", "自定义槽"),
+    ("custom28", "自定义模型 28", "自定义槽"),
+    ("custom29", "自定义模型 29", "自定义槽"),
+    ("custom30", "自定义模型 30", "自定义槽"),
 ];
 
 pub fn slot(id: &str) -> Option<usize> {
@@ -171,10 +195,14 @@ fn save(i: usize, row: Look) -> Result<(), &'static str> {
 /// Delete one custom slot and ask the script-side streaming bridge to drop the model reference.
 /// The game may still keep a model that is visibly in the world; only the mod-side reference and
 /// cache are released, never live engine memory.
-pub fn remove(i: usize) -> Result<Option<u64>, &'static str> {
+pub fn remove(i: usize) -> Result<Option<(u64, bool)>, &'static str> {
     if i >= SLOTS.len() {
         return Err("自定义模型槽不存在");
     }
+    // Capture the active appearance before taking SAVED; settings::character() may read the
+    // same table when the selected fixed character is itself a saved NPC.
+    let active_model_key = settings::character(0).key;
+    let active_custom_slot = settings::custom_model();
     let mut data = SAVED.lock().map_err(|_| "录入表忙")?;
     let mut copy = *data;
     let released = copy[i].map(|row| row.key);
@@ -191,10 +219,27 @@ pub fn remove(i: usize) -> Result<Option<u64>, &'static str> {
         .and_then(|_| std::fs::rename(&tmp, &dst))
         .map_err(|_| "未能更新 mandy-npcs.ini，原记录保留")?;
     *data = copy;
-    if let Some(key) = released {
+    let should_release = released.is_some_and(|key| {
+        should_release_model(key, i, &copy, active_model_key, active_custom_slot)
+    });
+    if should_release {
+        let key = released.expect("release decision requires a saved model key");
         wears::release_model(key);
     }
-    Ok(released)
+    Ok(released.map(|key| (key, should_release)))
+}
+
+fn should_release_model(
+    key: u64,
+    removed_slot: usize,
+    remaining: &Saved,
+    active_model_key: u64,
+    active_custom_slot: Option<usize>,
+) -> bool {
+    key != 0
+        && active_custom_slot != Some(removed_slot)
+        && active_model_key != key
+        && !remaining.iter().flatten().any(|row| row.key == key)
 }
 
 fn pos(row: &[u8]) -> Option<[f32; 3]> {
@@ -322,6 +367,12 @@ pub fn focus(i: usize) {
 pub fn current() -> Option<usize> {
     PICK.lock().ok()?.slot
 }
+pub fn candidate_count(slot: usize) -> usize {
+    PICK.lock()
+        .ok()
+        .filter(|pick| pick.slot == Some(slot))
+        .map_or(0, |pick| pick.options.len())
+}
 pub fn next() {
     let mut p = PICK.lock().unwrap_or_else(|e| e.into_inner());
     if !p.options.is_empty() {
@@ -398,6 +449,22 @@ pub fn confirm(base: usize, i: usize) -> Result<String, &'static str> {
 mod tests {
     use super::*;
     #[test]
+    fn deleting_a_custom_slot_does_not_release_a_shared_or_active_model() {
+        let row = db().values().next();
+        let Some(row) = row else {
+            panic!("decoded NPC catalogue is empty");
+        };
+        let key = row.key;
+        let mut remaining: Saved = [None; SLOTS.len()];
+        remaining[1] = Some(row);
+        assert!(!should_release_model(key, 0, &remaining, 0, None));
+        remaining[1] = None;
+        assert!(!should_release_model(key, 0, &remaining, key, None));
+        assert!(!should_release_model(key, 0, &remaining, 0, Some(0)));
+        assert!(should_release_model(key, 0, &remaining, 0, None));
+    }
+
+    #[test]
     fn all_records_round_trip_and_are_unambiguous() {
         assert!(db().len() > 10000);
         assert_eq!(db().len(), include_str!("npc-looks.tsv").lines().count());
@@ -429,7 +496,9 @@ mod tests {
         assert_eq!(slot("custom01"), Some(0));
         assert_eq!(slot("custom06"), Some(5));
         assert_eq!(slot("photo06"), None);
-        assert_eq!(slot("custom07"), None);
-        assert!(get(6).is_none());
+        assert_eq!(slot("custom07"), Some(6));
+        assert_eq!(slot("custom30"), Some(29));
+        assert_eq!(slot("custom31"), None);
+        assert!(get(30).is_none());
     }
 }

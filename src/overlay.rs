@@ -27,19 +27,23 @@ use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_ESCAPE, VK_OEM_PLUS};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetDoubleClickTime, ReleaseCapture, SetCapture, VK_ESCAPE, VK_OEM_PLUS,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowThreadProcessId, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
     SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, CS_DBLCLKS,
     CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, KBDLLHOOKSTRUCT, LWA_ALPHA, MSG,
-    MSLLHOOKSTRUCT, SM_CXDOUBLECLK, SM_CXSCREEN, SM_CYDOUBLECLK, SM_CYSCREEN, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SYSKEYUP, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    MSLLHOOKSTRUCT, SM_CXDOUBLECLK, SM_CXDRAG, SM_CXSCREEN, SM_CYDOUBLECLK, SM_CYDRAG, SM_CYSCREEN,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ACTIVATEAPP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSKEYUP, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 use crate::{photos, roster, settings};
@@ -48,34 +52,51 @@ const WIDTH: i32 = 960;
 const HEIGHT: i32 = 550;
 const HINT_WIDTH: i32 = 620;
 const HINT_HEIGHT: i32 = 54;
-const SLOT_X: i32 = 40;
+const CONTENT_X: i32 = 200;
+const CONTENT_RIGHT: i32 = 936;
+const SLOT_X: i32 = CONTENT_X;
 const SLOT_Y: i32 = 140;
-const SLOT_W: i32 = 280;
+const SLOT_W: i32 = 232;
 const SLOT_H: i32 = 52;
-const SLOT_GAP_X: i32 = 20;
+const SLOT_GAP_X: i32 = 16;
 const SLOT_GAP_Y: i32 = 8;
 const SLOT_COLS: usize = 3;
 const PAGE_SLOTS: usize = 12;
 pub(crate) const PANEL_SLOTS: usize = settings::NATIVE_PRESET_SLOTS + roster::GUEST_OUTFITS.len();
 const PAGES: usize = PANEL_SLOTS.div_ceil(PAGE_SLOTS);
-const LOADED_GUEST_WORDS: usize = (roster::GUEST_OUTFITS.len() + 63) / 64;
-const PAGE_NAV_Y: i32 = 410;
-const PAGE_NAV_H: i32 = 28;
+const LOADED_GUEST_WORDS: usize = roster::GUEST_OUTFITS.len().div_ceil(64);
+const PAGE_NAV_Y: i32 = 388;
+const PAGE_NAV_H: i32 = 44;
+const PAGE_NAV_W: i32 = 96;
+const MODEL_NAV_Y: i32 = 330;
 const ACTION_ROW_Y: i32 = 450;
 const ACTION_H: i32 = 46;
-const PROTAGONIST_CARD_X: i32 = 40;
+const PROTAGONIST_CARD_X: i32 = CONTENT_X;
 const PROTAGONIST_CARD_Y: i32 = 124;
-const PROTAGONIST_CARD_W: i32 = 170;
+const PROTAGONIST_CARD_W: i32 = 136;
 const PROTAGONIST_CARD_H: i32 = 92;
 const PROTAGONIST_CARD_GAP_X: i32 = 12;
 const PROTAGONIST_CARD_GAP_Y: i32 = 12;
 const PROTAGONIST_CARD_COLS: i32 = 5;
 const PROTAGONIST_CARDS_PER_PAGE: usize = 10;
-const PROTAGONIST_PAGES: usize =
-    (PROTAGONIST_CARDS.len() + PROTAGONIST_CARDS_PER_PAGE - 1) / PROTAGONIST_CARDS_PER_PAGE;
-const TAB_Y: i32 = 56;
-const TAB_W: i32 = 280;
-const TAB_H: i32 = 36;
+const PROTAGONIST_PAGES: usize = PROTAGONIST_CARDS.len().div_ceil(PROTAGONIST_CARDS_PER_PAGE);
+const MODEL_ACTION_Y: i32 = 440;
+const MODEL_APPLY_LEFT: i32 = 596;
+const MODEL_APPLY_RIGHT: i32 = 800;
+const MODEL_APPLY_MOTION: isize = 5000;
+const TAB_X: i32 = 36;
+const TAB_Y: i32 = 124;
+const TAB_W: i32 = 128;
+const TAB_H: i32 = 46;
+const TAB_STEP: i32 = 56;
+const WHEEL_DELTA: i32 = 120;
+const PHOTO_BUTTON_Y: i32 = 382;
+const PHOTO_BUTTON_W: i32 = 136;
+const PHOTO_BUTTON_STEP: i32 = 148;
+const SELECT_PHOTO_BASE: isize = 100;
+const SEARCH_PHOTO_BASE: isize = 140;
+const CONFIRM_PHOTO_BASE: isize = 180;
+const DELETE_PHOTO_BASE: isize = 220;
 const PANEL_TIMER_ID: usize = 0x4d;
 const PANEL_POLL_MS: u32 = 25;
 const TOAST_WIDTH: i32 = 520;
@@ -83,6 +104,7 @@ const TOAST_HEIGHT: i32 = 72;
 const TOAST_TIMER_ID: usize = 0x4e;
 const TOAST_LIFETIME: Duration = Duration::from_secs(3);
 const PANEL_OPEN_ALPHA: u8 = 255;
+const LANGUAGE_BUTTON_MOTION: isize = 6000;
 const SELECTION_PULSE: Duration = Duration::from_millis(260);
 const TOAST_ENTER: Duration = Duration::from_millis(220);
 const TOAST_EXIT: Duration = Duration::from_millis(300);
@@ -106,7 +128,7 @@ const SURFACE_ACTIVE: u32 = rgb(45, 55, 48);
 const SURFACE_BUTTON: u32 = rgb(39, 34, 51);
 const SURFACE_BUTTON_HOVER: u32 = rgb(62, 51, 65);
 const SURFACE_PRIMARY: u32 = rgb(126, 89, 55);
-const SURFACE_PRIMARY_HOVER: u32 = rgb(157, 112, 68);
+const SURFACE_PRIMARY_HOVER: u32 = rgb(138, 96, 59);
 const SURFACE_DANGER: u32 = rgb(69, 42, 52);
 const SURFACE_DANGER_HOVER: u32 = rgb(96, 55, 67);
 const BORDER: u32 = rgb(66, 56, 78);
@@ -129,23 +151,25 @@ static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static KEYBOARD_HOOK: AtomicIsize = AtomicIsize::new(0);
 static HOOK_OWNER_THREAD: AtomicU32 = AtomicU32::new(0);
 static HOOK_SYNC_DONE: AtomicBool = AtomicBool::new(false);
-static PANEL_MOUSE_DOWN_INSIDE: AtomicBool = AtomicBool::new(false);
+static HOOK_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+static START_RETRY_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
+static HOOK_SYNC_RETRY_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static TOAST_TEXT: Mutex<String> = Mutex::new(String::new());
 static TOAST_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 static TOAST_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 static SELECTION_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static SELECTED_SLOT: AtomicIsize = AtomicIsize::new(0);
+static SELECTED_PLAYER_OUTFIT: AtomicIsize = AtomicIsize::new(-1);
 static PAGE: AtomicIsize = AtomicIsize::new(0);
 static LAST_APPLIED_GUEST: AtomicIsize = AtomicIsize::new(-1);
 static LOADED_GUEST: [AtomicU64; LOADED_GUEST_WORDS] =
     [const { AtomicU64::new(0) }; LOADED_GUEST_WORDS];
-static ACTION: AtomicIsize = AtomicIsize::new(0);
+static ACTION: Mutex<Option<(PanelAction, usize)>> = Mutex::new(None);
 static PREVIOUS_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 static PANEL_KEY_DOWN: AtomicBool = AtomicBool::new(false);
-static DOUBLE_CLICK_SUPPRESS_UP: AtomicBool = AtomicBool::new(false);
 static POINTER_X: AtomicIsize = AtomicIsize::new(0);
 static POINTER_Y: AtomicIsize = AtomicIsize::new(0);
 static POINTER_INSIDE: AtomicBool = AtomicBool::new(false);
@@ -158,17 +182,84 @@ static PANEL_TAB: AtomicU8 = AtomicU8::new(PanelTab::Wardrobe as u8);
 static PROTAGONIST_PAGE: AtomicU8 = AtomicU8::new(0);
 /// Model cards are selectable like wardrobe cards. A selection only moves this highlight; only
 /// a double-click (or an explicit action button) publishes `ACTION` and closes the panel.
-static SELECTED_PROTAGONIST: AtomicU8 = AtomicU8::new(u8::MAX);
+static SELECTED_PROTAGONIST: AtomicIsize = AtomicIsize::new(0);
+static WHEEL_REMAINDER: AtomicIsize = AtomicIsize::new(0);
+static HOOK_LEFT_HELD: AtomicBool = AtomicBool::new(false);
 static PANEL_MOUSE_EVENTS: Mutex<VecDeque<PanelMouseEvent>> = Mutex::new(VecDeque::new());
-static PANEL_DOWN_AT: Mutex<Option<Instant>> = Mutex::new(None);
-static LAST_PANEL_CLICK: Mutex<Option<PanelClick>> = Mutex::new(None);
+static PANEL_CLICKS: Mutex<ClickSequence> = Mutex::new(ClickSequence::new());
 
 #[derive(Clone, Copy)]
 struct PanelMouseEvent {
-    is_down: bool,
+    kind: PanelMouseKind,
     x: i32,
     y: i32,
     at: Instant,
+}
+
+#[derive(Clone, Copy)]
+enum PanelMouseKind {
+    Down,
+    Up,
+    Drag,
+    Cancel,
+    Wheel(i32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PageDirection {
+    Previous,
+    Next,
+}
+
+impl PageDirection {
+    const fn step(self) -> isize {
+        match self {
+            Self::Previous => -1,
+            Self::Next => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PanelTarget {
+    Tab(PanelTab),
+    Page(PanelTab, PageDirection),
+    Outfit(usize),
+    PlayerOutfit(usize),
+    Model(PanelAction),
+    ApplyModel(PanelAction),
+    WardrobeAction(PanelAction, Option<usize>),
+    PhotoButton(usize, usize),
+    Language,
+    Close,
+}
+
+impl PanelTarget {
+    fn motion(self) -> isize {
+        match self {
+            Self::Tab(tab) => tab_motion(tab),
+            Self::Page(tab, direction) => page_motion(tab, direction),
+            Self::Outfit(slot) => slot_motion(slot),
+            Self::PlayerOutfit(slot) => 5100 + slot as isize,
+            Self::Model(action) => card_motion(action),
+            Self::ApplyModel(_) => MODEL_APPLY_MOTION,
+            Self::WardrobeAction(action, _) => action_motion(action),
+            Self::PhotoButton(button, _) => photo_motion(button),
+            Self::Language => LANGUAGE_BUTTON_MOTION,
+            Self::Close => action_motion(PanelAction::Close),
+        }
+    }
+
+    fn is_card(self) -> bool {
+        matches!(
+            self,
+            Self::Outfit(_) | Self::PlayerOutfit(_) | Self::Model(_)
+        )
+    }
+
+    fn ignore_repeated_click(self) -> bool {
+        matches!(self, Self::PhotoButton(_, _) | Self::WardrobeAction(_, _))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -176,21 +267,87 @@ struct PanelClick {
     down_at: Instant,
     x: i32,
     y: i32,
-    target: isize,
+    target: PanelTarget,
+}
+
+struct ClickSequence {
+    press: Option<PanelClick>,
+    last: Option<PanelClick>,
+}
+
+impl ClickSequence {
+    const fn new() -> Self {
+        Self {
+            press: None,
+            last: None,
+        }
+    }
+
+    fn down(&mut self, press: Option<PanelClick>) {
+        if self.press.is_some()
+            || press
+                .zip(self.last)
+                .is_none_or(|(a, b)| a.target != b.target)
+        {
+            self.last = None;
+        }
+        self.press = press;
+    }
+
+    fn cancel_drag(&mut self, hit: Option<PanelClick>, tolerance: (i32, i32)) {
+        if let Some(press) = self.press {
+            if hit.is_none_or(|hit| press.target != hit.target || !nearby(press, hit, tolerance)) {
+                *self = Self::new();
+            }
+        }
+    }
+
+    fn up(
+        &mut self,
+        hit: Option<PanelClick>,
+        interval: Duration,
+        double_click_box: (i32, i32),
+        drag_tolerance: (i32, i32),
+    ) -> Option<(PanelTarget, bool)> {
+        self.cancel_drag(hit, drag_tolerance);
+        let previous = self.last.take();
+        let press = self.press.take()?;
+        let paired = panel_double_click(
+            previous,
+            press,
+            interval,
+            double_click_box.0,
+            double_click_box.1,
+        );
+        if press.target.is_card() {
+            if !paired {
+                self.last = Some(press);
+            }
+            Some((press.target, paired))
+        } else if press.target.ignore_repeated_click() {
+            self.last = Some(press);
+            (!paired).then_some((press.target, false))
+        } else {
+            Some((press.target, false))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PanelTab {
     Wardrobe = 0,
     Protagonist = 2,
+    PlayerOutfits = 3,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PanelAction {
     Apply,
-    SetDefault,
+    OpenPlayerOutfits,
+    ApplyPlayerOutfit,
+    SavePlayerOutfit,
     Naked,
-    Restore,
+    ToggleOutfit,
     Close,
     RestoreFitnessBody,
     SelectMandy,
@@ -233,19 +390,21 @@ impl PanelAction {
     fn code(self) -> isize {
         match self {
             Self::Apply => 1,
-            Self::SetDefault => 82,
+            Self::OpenPlayerOutfits => 82,
+            Self::ApplyPlayerOutfit => 83,
+            Self::SavePlayerOutfit => 84,
             Self::Naked => 2,
-            Self::Restore => 3,
+            Self::ToggleOutfit => 3,
             Self::Close => 4,
             Self::RestoreFitnessBody => 5,
             Self::SelectMandy => 6,
             Self::SelectLucia => 7,
             Self::SelectVicki => 8,
             Self::SelectBailey => 9,
-            Self::SelectPhoto(i) => 10 + i as isize,
-            Self::SearchPhoto(i) => 30 + i as isize,
-            Self::ConfirmPhoto(i) => 50 + i as isize,
-            Self::DeletePhoto(i) => 60 + i as isize,
+            Self::SelectPhoto(i) => SELECT_PHOTO_BASE + i as isize,
+            Self::SearchPhoto(i) => SEARCH_PHOTO_BASE + i as isize,
+            Self::ConfirmPhoto(i) => CONFIRM_PHOTO_BASE + i as isize,
+            Self::DeletePhoto(i) => DELETE_PHOTO_BASE + i as isize,
             Self::ConfirmPreview => 80,
             Self::CancelPreview => 81,
         }
@@ -254,22 +413,32 @@ impl PanelAction {
     fn from_code(code: isize) -> Option<Self> {
         match code {
             1 => Some(Self::Apply),
-            82 => Some(Self::SetDefault),
+            82 => Some(Self::OpenPlayerOutfits),
+            83 => Some(Self::ApplyPlayerOutfit),
+            84 => Some(Self::SavePlayerOutfit),
             2 => Some(Self::Naked),
-            3 => Some(Self::Restore),
+            3 => Some(Self::ToggleOutfit),
             4 => Some(Self::Close),
             5 => Some(Self::RestoreFitnessBody),
             6 => Some(Self::SelectMandy),
             7 => Some(Self::SelectLucia),
             8 => Some(Self::SelectVicki),
             9 => Some(Self::SelectBailey),
-            10..=15 => Some(Self::SelectPhoto((code - 10) as usize)),
-            30..=35 => Some(Self::SearchPhoto((code - 30) as usize)),
-            50..=55 => Some(Self::ConfirmPhoto((code - 50) as usize)),
-            60..=65 => Some(Self::DeletePhoto((code - 60) as usize)),
             80 => Some(Self::ConfirmPreview),
             81 => Some(Self::CancelPreview),
-            _ => None,
+            _ => [
+                (SELECT_PHOTO_BASE, Self::SelectPhoto as fn(usize) -> Self),
+                (SEARCH_PHOTO_BASE, Self::SearchPhoto),
+                (CONFIRM_PHOTO_BASE, Self::ConfirmPhoto),
+                (DELETE_PHOTO_BASE, Self::DeletePhoto),
+            ]
+            .into_iter()
+            .find_map(|(base, action)| {
+                let end = base + photos::SLOTS.len() as isize;
+                (base..end)
+                    .contains(&code)
+                    .then(|| action((code - base) as usize))
+            }),
         }
     }
 
@@ -301,7 +470,8 @@ const fn photo_card(i: usize) -> (PanelAction, &'static str, &'static str, &'sta
     (PanelAction::SelectPhoto(i), id, title, detail)
 }
 
-const PROTAGONIST_CARDS: &[(PanelAction, &str, &str, &str)] = &[
+type ModelCard = (PanelAction, &'static str, &'static str, &'static str);
+const BUILTIN_CARDS: [ModelCard; 4] = [
     (PanelAction::SelectMandy, "mandy", "Mandy", "美化主角"),
     (PanelAction::SelectLucia, "lucia", "原版露西亚", "恢复原生"),
     (PanelAction::SelectVicki, "vicki", "Vicki", "特殊角色"),
@@ -311,27 +481,35 @@ const PROTAGONIST_CARDS: &[(PanelAction, &str, &str, &str)] = &[
         "Bailey",
         "Moore · 特殊角色",
     ),
-    photo_card(0),
-    photo_card(1),
-    photo_card(2),
-    photo_card(3),
-    photo_card(4),
-    photo_card(5),
 ];
+
+const PROTAGONIST_CARDS: [ModelCard; BUILTIN_CARDS.len() + photos::SLOTS.len()] = {
+    let mut cards = [BUILTIN_CARDS[0]; BUILTIN_CARDS.len() + photos::SLOTS.len()];
+    let mut i = 0;
+    while i < cards.len() {
+        cards[i] = if i < BUILTIN_CARDS.len() {
+            BUILTIN_CARDS[i]
+        } else {
+            photo_card(i - BUILTIN_CARDS.len())
+        };
+        i += 1;
+    }
+    cards
+};
 
 fn panel_tab() -> PanelTab {
     match PANEL_TAB.load(Relaxed) {
         2 => PanelTab::Protagonist,
+        3 => PanelTab::PlayerOutfits,
         _ => PanelTab::Wardrobe,
     }
 }
 
 fn set_panel_tab(tab: PanelTab) {
+    reset_interaction_context();
     PANEL_TAB.store(tab as u8, Relaxed);
+    WHEEL_REMAINDER.store(0, Relaxed);
     bump_selection();
-    if tab == PanelTab::Protagonist {
-        focus_panel_context();
-    }
 }
 
 /// Focus the card being confirmed when a preview is active; otherwise focus the model already
@@ -348,19 +526,24 @@ fn focus_panel_context() {
         .position(|&(_, id, _, _)| id == target)
     {
         PROTAGONIST_PAGE.store((position / PROTAGONIST_CARDS_PER_PAGE) as u8, Relaxed);
-        SELECTED_PROTAGONIST.store(PROTAGONIST_CARDS[position].0.code() as u8, Relaxed);
+        SELECTED_PROTAGONIST.store(PROTAGONIST_CARDS[position].0.code(), Relaxed);
     }
 }
 
 pub(crate) fn selected_protagonist_action() -> Option<PanelAction> {
-    let code = SELECTED_PROTAGONIST.load(Relaxed);
-    (code != u8::MAX)
-        .then(|| PanelAction::from_code(code as isize))
-        .flatten()
+    PanelAction::from_code(SELECTED_PROTAGONIST.load(Relaxed)).filter(|action| {
+        protagonist_cards_on_page(protagonist_page())
+            .iter()
+            .any(|card| card.0 == *action)
+    })
 }
 
 pub(crate) fn is_protagonist_tab() -> bool {
     panel_tab() == PanelTab::Protagonist
+}
+
+pub(crate) fn is_player_outfits_tab() -> bool {
+    panel_tab() == PanelTab::PlayerOutfits
 }
 
 pub(crate) fn visible_slot_bounds() -> (usize, usize) {
@@ -368,13 +551,13 @@ pub(crate) fn visible_slot_bounds() -> (usize, usize) {
     (first, (first + PAGE_SLOTS).min(PANEL_SLOTS))
 }
 
+#[allow(clippy::unnecessary_min_or_max)] // Keep the clamp correct if more protagonist cards are added.
 fn protagonist_page() -> usize {
     (PROTAGONIST_PAGE.load(Relaxed) as usize).min(PROTAGONIST_PAGES - 1)
 }
 
-fn protagonist_cards_on_page(
-    page: usize,
-) -> &'static [(PanelAction, &'static str, &'static str, &'static str)] {
+#[allow(clippy::unnecessary_min_or_max)] // Callers may pass an unclamped future page index.
+fn protagonist_cards_on_page(page: usize) -> &'static [ModelCard] {
     let start = page.min(PROTAGONIST_PAGES - 1) * PROTAGONIST_CARDS_PER_PAGE;
     let end = (start + PROTAGONIST_CARDS_PER_PAGE).min(PROTAGONIST_CARDS.len());
     &PROTAGONIST_CARDS[start..end]
@@ -464,7 +647,7 @@ pub fn selected_part() -> ClothingPart {
 }
 
 pub fn is_guest_slot(index: usize) -> bool {
-    index >= settings::NATIVE_PRESET_SLOTS && index < PANEL_SLOTS
+    (settings::NATIVE_PRESET_SLOTS..PANEL_SLOTS).contains(&index)
 }
 
 pub fn guest_outfit(index: usize) -> Option<&'static roster::GuestOutfit> {
@@ -490,8 +673,13 @@ fn preferred_open_slot(remembered: isize, wardrobe: usize) -> usize {
     let remembered = usize::try_from(remembered).ok();
     remembered
         .filter(|&slot| is_guest_slot(slot))
-        .unwrap_or(wardrobe)
-        .min(PANEL_SLOTS - 1)
+        .unwrap_or_else(|| {
+            if settings::is_native_slot(wardrobe) {
+                wardrobe
+            } else {
+                0
+            }
+        })
 }
 
 pub fn entry_label(index: usize) -> String {
@@ -549,8 +737,18 @@ fn show_page(page: usize) {
 }
 
 pub fn take_action() -> Option<(PanelAction, usize)> {
-    let action = PanelAction::from_code(ACTION.swap(0, Relaxed))?;
-    Some((action, selected_slot()))
+    ACTION.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn request_action(action: PanelAction, slot: Option<usize>) -> bool {
+    let mut pending = ACTION.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.is_some() {
+        drop(pending);
+        set_status("上一项操作还在处理");
+        return false;
+    }
+    *pending = Some((action, slot.unwrap_or_else(selected_slot)));
+    true
 }
 
 pub fn set_status(text: impl Into<String>) {
@@ -674,16 +872,14 @@ pub fn set_open(open: bool) {
         return;
     }
     HOOK_SYNC_DONE.store(false, Relaxed);
-    DOUBLE_CLICK_SUPPRESS_UP.store(false, Relaxed);
-    MOUSE_DOWN.store(false, Relaxed);
-    PANEL_MOUSE_DOWN_INSIDE.store(false, Relaxed);
+    HOOK_FAILURE_LOGGED.store(false, Relaxed);
+    *HOOK_SYNC_RETRY_AFTER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    reset_interaction_context();
+    WHEEL_REMAINDER.store(0, Relaxed);
+    HOOK_LEFT_HELD.store(false, Relaxed);
     POINTER_INSIDE.store(false, Relaxed);
-    HOVER_TARGET.store(NO_HOVER, Relaxed);
-    HOVER_LEVEL.store(0, Relaxed);
-    PRESS_LEVEL.store(0, Relaxed);
-    *HOVER_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *PANEL_DOWN_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *LAST_PANEL_CLICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
     PANEL_MOUSE_EVENTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -694,6 +890,7 @@ pub fn set_open(open: bool) {
     }
     if open {
         photos::reset();
+        SELECTED_PLAYER_OUTFIT.store(-1, Relaxed);
         focus_panel_context();
         *SELECTION_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let selected =
@@ -702,8 +899,7 @@ pub fn set_open(open: bool) {
         show_page(selected / PAGE_SLOTS);
         let foreground = unsafe { GetForegroundWindow() };
         PREVIOUS_FOREGROUND.store(foreground as isize, Relaxed);
-        *STATUS.lock().unwrap_or_else(|e| e.into_inner()) =
-            "顶部切换分区 · 单击选中 · 双击穿戴".to_string();
+        *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
         crate::log("preset panel: opened with =");
         crate::wears::set_panel_input_blocked(true);
     }
@@ -754,6 +950,9 @@ pub fn set_open(open: bool) {
             SetLayeredWindowAttributes(hwnd, 0, PANEL_OPEN_ALPHA, LWA_ALPHA);
             SetForegroundWindow(hwnd);
         } else {
+            if GetCapture() == hwnd {
+                ReleaseCapture();
+            }
             ShowWindow(hwnd, SW_HIDE);
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(
@@ -787,6 +986,9 @@ pub fn set_open(open: bool) {
 }
 
 pub fn toggle() {
+    if !is_open() && !crate::wears::panel_can_open() {
+        return;
+    }
     set_open(!is_open());
 }
 
@@ -804,16 +1006,34 @@ pub fn redraw() {
 /// Starts the overlay window once. The thread owns only the window and paints from the
 /// atomics/getters in `settings`; it never calls the game or the composer.
 pub fn start() {
-    if STARTED.swap(true, Relaxed) {
+    if STARTED
+        .compare_exchange(false, true, Relaxed, Relaxed)
+        .is_err()
+    {
         return;
     }
-    std::thread::spawn(run_window);
+    let now = Instant::now();
+    let mut retry_after = START_RETRY_AFTER.lock().unwrap_or_else(|e| e.into_inner());
+    if retry_after.is_some_and(|deadline| now < deadline) {
+        STARTED.store(false, Relaxed);
+        return;
+    }
+    *retry_after = Some(now + Duration::from_secs(3));
+    drop(retry_after);
+
+    if let Err(error) = std::thread::Builder::new()
+        .name("mandy-panel".into())
+        .spawn(run_window)
+    {
+        STARTED.store(false, Relaxed);
+        crate::log(&format!("preset panel: UI thread could not start: {error}"));
+    }
 }
 
 fn run_window() {
     HOOK_OWNER_THREAD.store(unsafe { GetCurrentThreadId() }, Relaxed);
     let class = wide("MandyLovePresetPanel");
-    let title = wide("Mandy 衣柜");
+    let title = wide("Mandy's Character Studio");
     let toast_class = wide("MandyLoveOutfitToast");
     let wc = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -881,7 +1101,12 @@ fn run_window() {
         );
         if hwnd.is_null() {
             crate::log("preset panel: the overlay window could not be created");
+            let toast = TOAST_HWND.swap(0, Relaxed) as HWND;
+            if !toast.is_null() {
+                DestroyWindow(toast);
+            }
             HOOK_OWNER_THREAD.store(0, Relaxed);
+            STARTED.store(false, Relaxed);
             return;
         }
         HWND_VALUE.store(hwnd as isize, Relaxed);
@@ -909,6 +1134,8 @@ fn run_window() {
         crate::wears::set_panel_input_blocked(false);
         HOOK_OWNER_THREAD.store(0, Relaxed);
         HWND_VALUE.store(0, Relaxed);
+        HOOK_SYNC_DONE.store(false, Relaxed);
+        STARTED.store(false, Relaxed);
     }
 }
 
@@ -1126,20 +1353,20 @@ fn panel_double_click(
     let Some(previous) = previous else {
         return false;
     };
-    if current.target == NO_HOVER || previous.target != current.target {
+    if previous.target != current.target {
         return false;
     }
     let Some(elapsed) = current.down_at.checked_duration_since(previous.down_at) else {
         return false;
     };
-    let max_x = (halo_x.max(1) / 2) as i64;
-    let max_y = (halo_y.max(1) / 2) as i64;
-    elapsed <= interval
-        && (i64::from(current.x) - i64::from(previous.x)).abs() <= max_x
-        && (i64::from(current.y) - i64::from(previous.y)).abs() <= max_y
+    elapsed <= interval && nearby(previous, current, (halo_x.max(1) / 2, halo_y.max(1) / 2))
 }
 
-fn install_input_hooks() {
+fn nearby(a: PanelClick, b: PanelClick, (x, y): (i32, i32)) -> bool {
+    a.x.abs_diff(b.x) <= x.max(0) as u32 && a.y.abs_diff(b.y) <= y.max(0) as u32
+}
+
+fn install_input_hooks() -> bool {
     let mut module = std::ptr::null_mut();
     let got_module = unsafe {
         GetModuleHandleExW(
@@ -1149,15 +1376,20 @@ fn install_input_hooks() {
         )
     } != 0;
     if !got_module {
-        module = std::ptr::null_mut();
+        if !HOOK_FAILURE_LOGGED.swap(true, Relaxed) {
+            crate::log(&format!(
+                "preset panel: could not locate the UI module for input hooks (error {})",
+                unsafe { GetLastError() }
+            ));
+        }
+        return false;
     }
+    let mut mouse_error = None;
+    let mut keyboard_error = None;
     if MOUSE_HOOK.load(Relaxed) == 0 {
         let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), module, 0) };
         if hook.is_null() {
-            crate::log(&format!(
-                "preset panel: low-level mouse guard failed (error {})",
-                unsafe { GetLastError() }
-            ));
+            mouse_error = Some(unsafe { GetLastError() });
         } else {
             MOUSE_HOOK.store(hook as isize, Relaxed);
         }
@@ -1166,17 +1398,21 @@ fn install_input_hooks() {
         let hook =
             unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), module, 0) };
         if hook.is_null() {
-            crate::log(&format!(
-                "preset panel: low-level keyboard guard failed (error {})",
-                unsafe { GetLastError() }
-            ));
+            keyboard_error = Some(unsafe { GetLastError() });
         } else {
             KEYBOARD_HOOK.store(hook as isize, Relaxed);
         }
     }
-    if MOUSE_HOOK.load(Relaxed) != 0 || KEYBOARD_HOOK.load(Relaxed) != 0 {
+    let complete = MOUSE_HOOK.load(Relaxed) != 0 && KEYBOARD_HOOK.load(Relaxed) != 0;
+    if complete {
+        HOOK_FAILURE_LOGGED.store(false, Relaxed);
         crate::log("preset panel: modal input guard installed");
+    } else if !HOOK_FAILURE_LOGGED.swap(true, Relaxed) {
+        crate::log(&format!(
+            "preset panel: input guard incomplete; mouse error={mouse_error:?}, keyboard error={keyboard_error:?}"
+        ));
     }
+    complete
 }
 
 fn uninstall_input_hooks() {
@@ -1199,12 +1435,33 @@ fn uninstall_input_hooks() {
 
 fn sync_input_hooks() {
     if OPEN.load(Relaxed) {
-        if HOOK_SYNC_DONE.swap(true, Relaxed) {
+        let complete = MOUSE_HOOK.load(Relaxed) != 0 && KEYBOARD_HOOK.load(Relaxed) != 0;
+        if HOOK_SYNC_DONE.load(Relaxed) && complete {
             return;
         }
-        install_input_hooks();
+        let now = Instant::now();
+        let mut retry_after = HOOK_SYNC_RETRY_AFTER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if retry_after.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        *retry_after = Some(now + Duration::from_secs(1));
+        drop(retry_after);
+
+        let installed = install_input_hooks();
+        HOOK_SYNC_DONE.store(installed, Relaxed);
+        if installed {
+            *HOOK_SYNC_RETRY_AFTER
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
     } else {
         HOOK_SYNC_DONE.store(true, Relaxed);
+        HOOK_FAILURE_LOGGED.store(false, Relaxed);
+        *HOOK_SYNC_RETRY_AFTER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         uninstall_input_hooks();
     }
 }
@@ -1224,23 +1481,29 @@ fn request_input_hook_sync() {
     }
 }
 
-fn queue_panel_mouse_event(is_down: bool, x: i32, y: i32) {
+fn queue_panel_mouse_event(kind: PanelMouseKind, x: i32, y: i32) {
     let hwnd = HWND_VALUE.load(Relaxed) as HWND;
     if hwnd.is_null() {
         return;
     }
     if let Ok(mut events) = PANEL_MOUSE_EVENTS.lock() {
-        if events.len() < 32 {
+        let wake = events.is_empty();
+        let at = Instant::now();
+        if events.len() >= 128 {
+            // A dropped press or drag must never turn another release into an apply.
+            events.clear();
             events.push_back(PanelMouseEvent {
-                is_down,
+                kind: PanelMouseKind::Cancel,
                 x,
                 y,
-                at: Instant::now(),
+                at,
             });
         }
-    }
-    unsafe {
-        PostMessageW(hwnd, WM_APP_PANEL_MOUSE, 0, 0);
+        events.push_back(PanelMouseEvent { kind, x, y, at });
+        if wake && unsafe { PostMessageW(hwnd, WM_APP_PANEL_MOUSE, 0, 0) } == 0 {
+            events.clear();
+            reset_click_sequence();
+        }
     }
 }
 
@@ -1251,15 +1514,29 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
     {
         let event = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
         match wparam as u32 {
-            WM_LBUTTONDOWN => queue_panel_mouse_event(true, event.pt.x, event.pt.y),
-            WM_LBUTTONUP => queue_panel_mouse_event(false, event.pt.x, event.pt.y),
+            WM_LBUTTONDOWN => {
+                HOOK_LEFT_HELD.store(true, Relaxed);
+                queue_panel_mouse_event(PanelMouseKind::Down, event.pt.x, event.pt.y);
+            }
+            WM_LBUTTONUP => {
+                HOOK_LEFT_HELD.store(false, Relaxed);
+                queue_panel_mouse_event(PanelMouseKind::Up, event.pt.x, event.pt.y);
+            }
+            WM_MOUSEWHEEL => queue_panel_mouse_event(
+                PanelMouseKind::Wheel(wheel_delta(event.mouseData as usize)),
+                event.pt.x,
+                event.pt.y,
+            ),
             // Swallowing movement freezes the Windows cursor too. Let the pointer move normally;
             // the panel is foreground and the game-side control lock (with corrected lower-case
             // hashes) suppresses camera look while buttons and wheel remain intercepted here.
             WM_MOUSEMOVE => {
+                if HOOK_LEFT_HELD.load(Relaxed) {
+                    queue_panel_mouse_event(PanelMouseKind::Drag, event.pt.x, event.pt.y);
+                }
                 return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
             }
-            _ => {}
+            _ => queue_panel_mouse_event(PanelMouseKind::Cancel, event.pt.x, event.pt.y),
         }
         // Buttons and wheel are consumed while the modal panel is visible. Left-button events are
         // routed through the private queue above, so the game receives no attack or click input.
@@ -1284,11 +1561,113 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
-fn drain_panel_mouse_events(hwnd: HWND) {
+fn reset_click_sequence() {
+    MOUSE_DOWN.store(false, Relaxed);
+    *PANEL_CLICKS.lock().unwrap_or_else(|e| e.into_inner()) = ClickSequence::new();
+}
+
+fn reset_interaction_context() {
+    reset_click_sequence();
+    update_motion(NO_HOVER);
+}
+
+fn wheel_delta(data: usize) -> i32 {
+    ((data >> 16) as u16 as i16) as i32
+}
+
+fn wheel_steps(remainder: i32, delta: i32) -> (isize, i32) {
+    let total = remainder + delta;
+    (-(total / WHEEL_DELTA) as isize, total % WHEEL_DELTA)
+}
+
+fn apply_page_delta(page: usize, pages: usize, delta: isize) -> usize {
+    page.saturating_add_signed(delta)
+        .min(pages.saturating_sub(1))
+}
+
+fn handle_panel_mouse(hwnd: HWND, kind: PanelMouseKind, point: POINT, at: Instant) {
     if !OPEN.load(Relaxed) {
-        if let Ok(mut events) = PANEL_MOUSE_EVENTS.lock() {
-            events.clear();
+        return;
+    }
+    let inside = (0..WIDTH).contains(&point.x) && (0..HEIGHT).contains(&point.y);
+    let click = || {
+        panel_target_at(point.x, point.y).map(|target| PanelClick {
+            down_at: at,
+            x: point.x,
+            y: point.y,
+            target,
+        })
+    };
+    let drag_tolerance = || unsafe {
+        (
+            GetSystemMetrics(SM_CXDRAG).max(1),
+            GetSystemMetrics(SM_CYDRAG).max(1),
+        )
+    };
+    match kind {
+        PanelMouseKind::Wheel(delta) => {
+            reset_click_sequence();
+            if inside {
+                let (step, remainder) = wheel_steps(WHEEL_REMAINDER.load(Relaxed) as i32, delta);
+                WHEEL_REMAINDER.store(remainder as isize, Relaxed);
+                scroll_panel(step);
+            } else {
+                WHEEL_REMAINDER.store(0, Relaxed);
+            }
         }
+        PanelMouseKind::Down => {
+            let pressed = click();
+            MOUSE_DOWN.store(pressed.is_some(), Relaxed);
+            PANEL_CLICKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .down(pressed);
+        }
+        PanelMouseKind::Up => {
+            MOUSE_DOWN.store(false, Relaxed);
+            let released = PANEL_CLICKS.lock().unwrap_or_else(|e| e.into_inner()).up(
+                click(),
+                Duration::from_millis(unsafe { GetDoubleClickTime() } as u64),
+                unsafe {
+                    (
+                        GetSystemMetrics(SM_CXDOUBLECLK),
+                        GetSystemMetrics(SM_CYDOUBLECLK),
+                    )
+                },
+                drag_tolerance(),
+            );
+            if let Some((target, double_click)) = released {
+                clicked(target, double_click);
+            }
+        }
+        PanelMouseKind::Drag => {
+            if !MOUSE_DOWN.load(Relaxed) {
+                return;
+            }
+            let mut sequence = PANEL_CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+            sequence.cancel_drag(click(), drag_tolerance());
+            MOUSE_DOWN.store(sequence.press.is_some(), Relaxed);
+        }
+        PanelMouseKind::Cancel => reset_click_sequence(),
+    }
+    if OPEN.load(Relaxed) {
+        set_pointer(point.x, point.y, inside);
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+}
+
+fn cancel_pointer_input() {
+    reset_interaction_context();
+    HOOK_LEFT_HELD.store(false, Relaxed);
+    WHEEL_REMAINDER.store(0, Relaxed);
+    if let Ok(mut events) = PANEL_MOUSE_EVENTS.lock() {
+        events.clear();
+    }
+}
+
+fn drain_panel_mouse_events(hwnd: HWND) {
+    if !OPEN.load(Relaxed) || !foreground_is_this_process() {
+        cancel_pointer_input();
         return;
     }
     let events: Vec<PanelMouseEvent> = PANEL_MOUSE_EVENTS
@@ -1306,60 +1685,7 @@ fn drain_panel_mouse_events(hwnd: HWND) {
         unsafe {
             ScreenToClient(hwnd, &mut point);
         }
-        let inside = point.x >= 0 && point.y >= 0 && point.x < WIDTH && point.y < HEIGHT;
-        if event.is_down {
-            if inside {
-                MOUSE_DOWN.store(true, Relaxed);
-                PANEL_MOUSE_DOWN_INSIDE.store(true, Relaxed);
-                *PANEL_DOWN_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(event.at);
-                set_pointer(point.x, point.y, true);
-                unsafe {
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                }
-            } else {
-                MOUSE_DOWN.store(false, Relaxed);
-                PANEL_MOUSE_DOWN_INSIDE.store(false, Relaxed);
-                *PANEL_DOWN_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            }
-            continue;
-        }
-        MOUSE_DOWN.store(false, Relaxed);
-        let pressed_inside = PANEL_MOUSE_DOWN_INSIDE.swap(false, Relaxed);
-        let down_at = PANEL_DOWN_AT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .unwrap_or(event.at);
-        if !pressed_inside || !inside {
-            *LAST_PANEL_CLICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            set_pointer(point.x, point.y, inside);
-            continue;
-        }
-        let target = hover_target_at(point.x, point.y);
-        let current = PanelClick {
-            down_at,
-            x: point.x,
-            y: point.y,
-            target,
-        };
-        let previous = *LAST_PANEL_CLICK.lock().unwrap_or_else(|e| e.into_inner());
-        let double_click = panel_double_click(
-            previous,
-            current,
-            Duration::from_millis(unsafe { GetDoubleClickTime() } as u64),
-            unsafe { GetSystemMetrics(SM_CXDOUBLECLK) },
-            unsafe { GetSystemMetrics(SM_CYDOUBLECLK) },
-        );
-        *LAST_PANEL_CLICK.lock().unwrap_or_else(|e| e.into_inner()) =
-            (!double_click).then_some(current);
-        set_pointer(point.x, point.y, true);
-        clicked(point.x, point.y, double_click);
-        unsafe {
-            InvalidateRect(hwnd, std::ptr::null(), 0);
-        }
-        if !OPEN.load(Relaxed) {
-            break;
-        }
+        handle_panel_mouse(hwnd, event.kind, point, event.at);
     }
 }
 
@@ -1375,9 +1701,13 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_MOUSEMOVE => {
-            if OPEN.load(Relaxed) {
+            if OPEN.load(Relaxed) && (MOUSE_HOOK.load(Relaxed) == 0 || !MOUSE_DOWN.load(Relaxed)) {
                 let x = (lparam as u16 as i16) as i32;
                 let y = ((lparam >> 16) as u16 as i16) as i32;
+                if MOUSE_HOOK.load(Relaxed) == 0 && MOUSE_DOWN.load(Relaxed) {
+                    handle_panel_mouse(hwnd, PanelMouseKind::Drag, POINT { x, y }, Instant::now());
+                    return 0;
+                }
                 let before = (
                     HOVER_TARGET.load(Relaxed),
                     HOVER_LEVEL.load(Relaxed),
@@ -1395,37 +1725,30 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        WM_LBUTTONDOWN => {
-            if OPEN.load(Relaxed) {
-                let x = (lparam as u16 as i16) as i32;
-                let y = ((lparam >> 16) as u16 as i16) as i32;
-                MOUSE_DOWN.store(true, Relaxed);
-                set_pointer(x, y, true);
-                update_motion(hover_target_at(x, y));
-                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-            }
-            0
-        }
-        WM_LBUTTONUP => {
-            MOUSE_DOWN.store(false, Relaxed);
-            if OPEN.load(Relaxed) && !DOUBLE_CLICK_SUPPRESS_UP.swap(false, Relaxed) {
-                let x = (lparam as u16 as i16) as i32;
-                let y = ((lparam >> 16) as u16 as i16) as i32;
-                set_pointer(x, y, true);
-                clicked(x, y, false);
-                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-            }
-            0
-        }
-        WM_LBUTTONDBLCLK => {
-            MOUSE_DOWN.store(false, Relaxed);
-            if OPEN.load(Relaxed) {
-                let x = (lparam as u16 as i16) as i32;
-                let y = ((lparam >> 16) as u16 as i16) as i32;
-                set_pointer(x, y, true);
-                DOUBLE_CLICK_SUPPRESS_UP.store(true, Relaxed);
-                clicked(x, y, true);
-                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL => {
+            // The low-level hook consumes these when installed. Use the identical recognizer
+            // as a fallback, and treat WM_LBUTTONDBLCLK as a press, never as an Apply.
+            if OPEN.load(Relaxed) && MOUSE_HOOK.load(Relaxed) == 0 {
+                let mut point = POINT {
+                    x: (lparam as u16 as i16) as i32,
+                    y: ((lparam >> 16) as u16 as i16) as i32,
+                };
+                let kind = match msg {
+                    WM_LBUTTONUP => PanelMouseKind::Up,
+                    WM_MOUSEWHEEL => {
+                        unsafe { ScreenToClient(hwnd, &mut point) };
+                        PanelMouseKind::Wheel(wheel_delta(wparam))
+                    }
+                    _ => PanelMouseKind::Down,
+                };
+                handle_panel_mouse(hwnd, kind, point, Instant::now());
+                unsafe {
+                    if matches!(kind, PanelMouseKind::Down) && MOUSE_DOWN.load(Relaxed) {
+                        SetCapture(hwnd);
+                    } else if matches!(kind, PanelMouseKind::Up) && GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                }
             }
             0
         }
@@ -1458,10 +1781,26 @@ unsafe extern "system" fn window_proc(
             drain_panel_mouse_events(hwnd);
             0
         }
+        WM_ACTIVATEAPP if wparam == 0 => {
+            cancel_pointer_input();
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CANCELMODE => {
+            cancel_pointer_input();
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CAPTURECHANGED if MOUSE_DOWN.load(Relaxed) => {
+            cancel_pointer_input();
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_TIMER if wparam == PANEL_TIMER_ID => {
             sync_input_hooks();
             poll_panel_key();
-            animate_panel(hwnd);
+            if OPEN.load(Relaxed) && !foreground_is_this_process() {
+                cancel_pointer_input();
+            } else {
+                animate_panel(hwnd);
+            }
             0
         }
         WM_ERASEBKGND => 1,
@@ -1485,68 +1824,154 @@ unsafe extern "system" fn window_proc(
 }
 
 fn slot_at(x: i32, y: i32) -> Option<usize> {
-    let first = page() * PAGE_SLOTS;
-    let end = (first + PAGE_SLOTS).min(PANEL_SLOTS);
-    for slot in first..end {
-        let visible = slot - first;
-        let col = (visible % SLOT_COLS) as i32;
-        let row = (visible / SLOT_COLS) as i32;
-        let left = SLOT_X + col * (SLOT_W + SLOT_GAP_X);
-        let top = SLOT_Y + row * (SLOT_H + SLOT_GAP_Y);
-        if x >= left && x < left + SLOT_W && y >= top && y < top + SLOT_H {
-            return Some(slot);
-        }
+    let (first, end) = visible_slot_bounds();
+    (first..end).find(|&slot| hit_rect(slot_rect(slot - first), x, y))
+}
+
+fn rect(left: i32, top: i32, width: i32, height: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
     }
-    None
+}
+
+fn hit_rect(rect: RECT, x: i32, y: i32) -> bool {
+    (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+}
+
+fn slot_rect(visible: usize) -> RECT {
+    let col = (visible % SLOT_COLS) as i32;
+    let row = (visible / SLOT_COLS) as i32;
+    rect(
+        SLOT_X + col * (SLOT_W + SLOT_GAP_X),
+        SLOT_Y + row * (SLOT_H + SLOT_GAP_Y),
+        SLOT_W,
+        SLOT_H,
+    )
+}
+
+fn tab_rect(tab: PanelTab) -> RECT {
+    let row = match tab {
+        PanelTab::Wardrobe => 0,
+        PanelTab::Protagonist => 1,
+        PanelTab::PlayerOutfits => 2,
+    };
+    rect(TAB_X, TAB_Y + row * TAB_STEP, TAB_W, TAB_H)
+}
+
+fn language_button_rect() -> RECT {
+    rect(36, 402, 128, 30)
 }
 
 fn tab_at(x: i32, y: i32) -> Option<PanelTab> {
-    if !(TAB_Y..TAB_Y + TAB_H).contains(&y) {
-        return None;
-    }
-    if (180..180 + TAB_W).contains(&x) {
-        return Some(PanelTab::Wardrobe);
-    }
-    if (500..500 + TAB_W).contains(&x) {
-        return Some(PanelTab::Protagonist);
-    }
-    None
+    PANEL_TABS
+        .into_iter()
+        .find_map(|(tab, _)| hit_rect(tab_rect(tab), x, y).then_some(tab))
 }
 
-fn page_at(x: i32, y: i32) -> Option<usize> {
-    if y < PAGE_NAV_Y || y >= PAGE_NAV_Y + PAGE_NAV_H {
-        return None;
+fn nav_rect(tab: PanelTab, direction: PageDirection) -> RECT {
+    let top = match tab {
+        PanelTab::Wardrobe | PanelTab::PlayerOutfits => PAGE_NAV_Y,
+        PanelTab::Protagonist => MODEL_NAV_Y,
+    };
+    let left = match direction {
+        PageDirection::Previous => 608,
+        PageDirection::Next => 832,
+    };
+    rect(left, top, PAGE_NAV_W, PAGE_NAV_H)
+}
+
+fn page_position(tab: PanelTab) -> (usize, usize) {
+    match tab {
+        PanelTab::Wardrobe => (page(), PAGES),
+        PanelTab::Protagonist => (protagonist_page(), PROTAGONIST_PAGES),
+        PanelTab::PlayerOutfits => (0, 1),
     }
-    if (40..136).contains(&x) {
-        return Some(page().saturating_sub(1));
+}
+
+fn page_at(tab: PanelTab, x: i32, y: i32) -> Option<PageDirection> {
+    let (current, pages) = page_position(tab);
+    [PageDirection::Previous, PageDirection::Next]
+        .into_iter()
+        .find(|&direction| {
+            hit_rect(nav_rect(tab, direction), x, y)
+                && apply_page_delta(current, pages, direction.step()) != current
+        })
+}
+
+fn scroll_panel(step: isize) {
+    let tab = panel_tab();
+    let (current, pages) = page_position(tab);
+    let next = apply_page_delta(current, pages, step);
+    if current == next {
+        return;
     }
-    if (824..920).contains(&x) {
-        return Some((page() + 1).min(PAGES - 1));
+    reset_interaction_context();
+    match tab {
+        PanelTab::Wardrobe => show_page(next),
+        PanelTab::Protagonist => PROTAGONIST_PAGE.store(next as u8, Relaxed),
+        PanelTab::PlayerOutfits => return,
     }
-    None
+    set_status(format!("第 {} / {} 页 · 单击选中", next + 1, pages));
+}
+
+const WARDROBE_BUTTONS: [(PanelAction, &str); 5] = [
+    (PanelAction::Apply, "穿戴所选"),
+    (PanelAction::Naked, "裸装"),
+    (PanelAction::ToggleOutfit, "切换衣服"),
+    (PanelAction::OpenPlayerOutfits, "我的套装"),
+    (PanelAction::Close, "关闭面板"),
+];
+
+fn wardrobe_button_rect(index: usize) -> RECT {
+    rect(
+        CONTENT_X + index as i32 * PHOTO_BUTTON_STEP,
+        ACTION_ROW_Y,
+        PHOTO_BUTTON_W,
+        ACTION_H,
+    )
 }
 
 fn action_at(x: i32, y: i32) -> Option<PanelAction> {
-    let buttons = [
-        (24, ACTION_ROW_Y, 172, ACTION_H, PanelAction::Apply),
-        (204, ACTION_ROW_Y, 172, ACTION_H, PanelAction::Naked),
-        (384, ACTION_ROW_Y, 172, ACTION_H, PanelAction::Restore),
-        (564, ACTION_ROW_Y, 172, ACTION_H, PanelAction::SetDefault),
-        (744, ACTION_ROW_Y, 172, ACTION_H, PanelAction::Close),
-    ];
-    buttons
-        .into_iter()
-        .find_map(|(left, top, width, height, action)| {
-            (x >= left && x < left + width && y >= top && y < top + height).then_some(action)
+    WARDROBE_BUTTONS
+        .iter()
+        .enumerate()
+        .find_map(|(index, &(action, _))| {
+            hit_rect(wardrobe_button_rect(index), x, y).then_some(action)
         })
+}
+
+const PLAYER_OUTFIT_BUTTONS: [(usize, PanelAction, &str); 3] = [
+    (0, PanelAction::ApplyPlayerOutfit, "穿戴所选"),
+    (1, PanelAction::SavePlayerOutfit, "保存当前穿搭"),
+    (4, PanelAction::Close, "关闭面板"),
+];
+
+fn player_outfit_slot() -> Option<usize> {
+    usize::try_from(SELECTED_PLAYER_OUTFIT.load(Relaxed))
+        .ok()
+        .filter(|slot| settings::is_player_preset_slot(*slot))
+}
+
+fn player_outfit_action(action: PanelAction) -> Option<PanelTarget> {
+    if action == PanelAction::Close {
+        return Some(PanelTarget::Close);
+    }
+    let slot = player_outfit_slot()?;
+    if action == PanelAction::ApplyPlayerOutfit && !settings::user_preset_filled(slot) {
+        return None;
+    }
+    Some(PanelTarget::WardrobeAction(action, Some(slot)))
 }
 
 const fn tab_motion(tab: PanelTab) -> isize {
     100 + tab as isize
 }
 
-const fn page_motion(page: usize) -> isize {
-    200 + page as isize
+const fn page_motion(tab: PanelTab, direction: PageDirection) -> isize {
+    200 + (tab as isize) * 2 + direction as isize
 }
 
 const fn slot_motion(slot: usize) -> isize {
@@ -1565,35 +1990,63 @@ const fn photo_motion(button: usize) -> isize {
     4000 + button as isize
 }
 
-fn hover_target_at(x: i32, y: i32) -> isize {
+fn panel_target_at(x: i32, y: i32) -> Option<PanelTarget> {
     if let Some(tab) = tab_at(x, y) {
-        return tab_motion(tab);
+        return Some(PanelTarget::Tab(tab));
     }
-    if panel_tab() == PanelTab::Protagonist {
-        if let Some(photo) = photos::current() {
-            if let Some(button) = photo_button(x, y) {
-                let enabled = match button {
-                    0..=2 => true,
-                    3 | 4 => photos::get(photo).is_some(),
-                    _ => false,
-                };
-                if enabled {
-                    return photo_motion(button);
-                }
+    if hit_rect(language_button_rect(), x, y) {
+        return Some(PanelTarget::Language);
+    }
+    let tab = panel_tab();
+    if tab == PanelTab::PlayerOutfits {
+        if let Some(index) =
+            (0..settings::USER_PRESET_SLOTS).find(|&index| hit_rect(slot_rect(index), x, y))
+        {
+            return Some(PanelTarget::PlayerOutfit(
+                settings::USER_PRESET_START + index,
+            ));
+        }
+        return PLAYER_OUTFIT_BUTTONS
+            .iter()
+            .find_map(|&(index, action, _)| {
+                hit_rect(wardrobe_button_rect(index), x, y).then_some(action)
+            })
+            .and_then(player_outfit_action);
+    }
+    if let Some(direction) = page_at(tab, x, y) {
+        return Some(PanelTarget::Page(tab, direction));
+    }
+    if tab == PanelTab::Protagonist {
+        if model_apply_at(x, y) {
+            return selected_model_to_apply().map(|(action, _)| PanelTarget::ApplyModel(action));
+        }
+        if let Some(button) = photo_button(x, y) {
+            return selected_photo()
+                .filter(|&slot| photo_button_enabled(button, slot))
+                .map(|slot| PanelTarget::PhotoButton(button, slot));
+        }
+        return protagonist_control_at_page(x, y, protagonist_page()).map(|action| {
+            if action == PanelAction::Close {
+                PanelTarget::Close
+            } else {
+                PanelTarget::Model(action)
             }
-        }
-        if let Some(action) = protagonist_control_at(x, y) {
-            return card_motion(action);
-        }
-        return NO_HOVER;
-    }
-    if let Some(target) = page_at(x, y) {
-        return page_motion(target);
+        });
     }
     if let Some(slot) = slot_at(x, y) {
-        return slot_motion(slot);
+        return Some(PanelTarget::Outfit(slot));
     }
-    action_at(x, y).map_or(NO_HOVER, action_motion)
+    match action_at(x, y)? {
+        PanelAction::Close => Some(PanelTarget::Close),
+        PanelAction::Apply => visible_outfit_selection()
+            .filter(|&slot| entry_filled(slot))
+            .map(|slot| PanelTarget::WardrobeAction(PanelAction::Apply, Some(slot))),
+        action => Some(PanelTarget::WardrobeAction(action, None)),
+    }
+}
+
+fn hover_target_at(x: i32, y: i32) -> isize {
+    panel_target_at(x, y).map_or(NO_HOVER, PanelTarget::motion)
 }
 
 fn stable_hover_target() -> Option<isize> {
@@ -1726,158 +2179,208 @@ fn protagonist_control_at_page(x: i32, y: i32, page: usize) -> Option<PanelActio
             let (left, top, width, height) = protagonist_card_rect(index);
             (x >= left && x < left + width && y >= top && y < top + height).then_some(action)
         })
-        .or_else(|| {
-            (x >= 730 && x < 940 && y >= 440 && y < 440 + ACTION_H).then_some(PanelAction::Close)
-        })
+        .or_else(|| hit_rect(model_close_rect(), x, y).then_some(PanelAction::Close))
 }
 
-fn protagonist_control_at(x: i32, y: i32) -> Option<PanelAction> {
-    protagonist_control_at_page(x, y, protagonist_page())
+fn model_close_rect() -> RECT {
+    rect(816, MODEL_ACTION_Y, 112, ACTION_H)
 }
 
-#[cfg(test)]
-fn protagonist_nav_at_page(_x: i32, _y: i32, _page: usize) -> Option<usize> {
-    None
+fn model_apply_rect() -> RECT {
+    rect(
+        MODEL_APPLY_LEFT,
+        MODEL_ACTION_Y,
+        MODEL_APPLY_RIGHT - MODEL_APPLY_LEFT,
+        ACTION_H,
+    )
 }
 
-fn clicked(x: i32, y: i32, double_click: bool) {
-    if let Some(tab) = tab_at(x, y) {
-        set_panel_tab(tab);
-        set_status(match tab {
-            PanelTab::Wardrobe => "整套服装 · 单击选中 · 双击穿戴",
-            PanelTab::Protagonist => "人物模型 · 单击选中 · 双击切换",
-        });
-        redraw();
-        return;
+fn model_apply_at(x: i32, y: i32) -> bool {
+    hit_rect(model_apply_rect(), x, y)
+}
+
+fn applicable_model(
+    selection: Option<PanelAction>,
+    is_saved: impl FnOnce(usize) -> bool,
+) -> Option<(PanelAction, &'static str)> {
+    let action = selection?;
+    let name = action.character_name()?;
+    if let PanelAction::SelectPhoto(i) = action {
+        if !is_saved(i) {
+            return None;
+        }
     }
-    if panel_tab() == PanelTab::Protagonist {
-        if let Some(i) = photos::current() {
-            if let Some(b) = photo_button(x, y) {
-                let action = match b {
-                    0 => PanelAction::SearchPhoto(i),
-                    1 => {
-                        photos::next();
-                        redraw();
-                        return;
-                    }
-                    2 => PanelAction::ConfirmPhoto(i),
-                    3 if photos::get(i).is_some() => PanelAction::SelectPhoto(i),
-                    4 if photos::get(i).is_some() => PanelAction::DeletePhoto(i),
-                    _ => {
-                        set_status("此槽尚未保存模型");
-                        return;
-                    }
-                };
-                // Ordinary buttons are already activated by the first WM_LBUTTONUP of a double
-                // click; ignore the follow-up WM_LBUTTONDBLCLK so Delete/Confirm/Search cannot
-                // run twice. Only the custom model card itself applies on the double-click event.
-                if double_click && !matches!(action, PanelAction::SelectPhoto(_)) {
-                    return;
-                }
-                if let PanelAction::SelectPhoto(i) = action {
-                    SELECTED_PROTAGONIST.store(action.code() as u8, Relaxed);
-                    photos::focus(i);
-                    let name = photos::SLOTS[i].1;
-                    if double_click {
-                        ACTION.store(action.code(), Relaxed);
-                        set_status(format!("正在应用 {name}"));
-                        set_open(false);
-                    } else {
-                        bump_selection();
-                        set_status(format!("已选 {name} · 双击应用"));
-                        redraw();
-                    }
-                    return;
-                }
-                ACTION.store(action.code(), Relaxed);
-                if matches!(action, PanelAction::DeletePhoto(_)) {
+    Some((action, name))
+}
+
+fn model_card_is_current(
+    action: PanelAction,
+    card_id: &str,
+    current_id: &str,
+    current_custom: Option<usize>,
+) -> bool {
+    match current_custom {
+        Some(slot) => action == PanelAction::SelectPhoto(slot),
+        None => card_id == current_id,
+    }
+}
+
+fn selected_model_to_apply() -> Option<(PanelAction, &'static str)> {
+    applicable_model(selected_protagonist_action(), |i| photos::get(i).is_some())
+}
+
+fn apply_picked_model(target: PanelAction) {
+    if let Some((action, name)) = selected_model_to_apply().filter(|(action, _)| *action == target)
+    {
+        if !request_action(action, None) {
+            return;
+        }
+        set_status(format!("正在应用 {name}"));
+        set_open(false);
+    }
+}
+
+fn selected_photo() -> Option<usize> {
+    if let Some(PanelAction::SelectPhoto(slot)) = selected_protagonist_action() {
+        photos::current().filter(|&focused| focused == slot)
+    } else {
+        None
+    }
+}
+
+fn photo_button_enabled(button: usize, slot: usize) -> bool {
+    match button {
+        0 => true,
+        1 => photos::candidate_count(slot) > 1,
+        2 => photos::candidate_count(slot) > 0,
+        3 | 4 => photos::get(slot).is_some(),
+        _ => false,
+    }
+}
+
+fn visible_outfit_selection() -> Option<usize> {
+    let slot = selected_slot();
+    let (start, end) = visible_slot_bounds();
+    (start..end).contains(&slot).then_some(slot)
+}
+
+fn apply_outfit(action: PanelAction, slot: usize, label: String) {
+    if request_action(action, Some(slot)) {
+        set_status(format!("正在穿戴 {label}"));
+        set_open(false);
+    }
+}
+
+fn clicked(target: PanelTarget, double_click: bool) {
+    match target {
+        PanelTarget::Tab(tab) => {
+            if panel_tab() != tab {
+                set_panel_tab(tab);
+            }
+            set_status(match tab {
+                PanelTab::Wardrobe => "单击选中 · 双击穿戴 · 滚轮翻页",
+                PanelTab::Protagonist => "单击选中 · 双击切换 · 滚轮翻页",
+                PanelTab::PlayerOutfits => "选一个槽位，再保存当前穿搭",
+            });
+        }
+        PanelTarget::Page(_, direction) => {
+            WHEEL_REMAINDER.store(0, Relaxed);
+            scroll_panel(direction.step());
+        }
+        PanelTarget::Language => {
+            if settings::toggle_ui_language() {
+                set_status(if settings::ui_is_english() {
+                    "Language set to English"
+                } else {
+                    "界面语言已切换为中文"
+                });
+            } else {
+                set_status(if settings::ui_is_english() {
+                    "Could not save the language setting"
+                } else {
+                    "语言设置保存失败"
+                });
+            }
+        }
+        PanelTarget::Close => set_open(false),
+        PanelTarget::ApplyModel(action) => apply_picked_model(action),
+        PanelTarget::PhotoButton(button, slot) => match button {
+            0 => {
+                request_action(PanelAction::SearchPhoto(slot), None);
+            }
+            1 => {
+                photos::next();
+                redraw();
+            }
+            2 => {
+                request_action(PanelAction::ConfirmPhoto(slot), None);
+            }
+            3 => apply_picked_model(PanelAction::SelectPhoto(slot)),
+            4 => {
+                if request_action(PanelAction::DeletePhoto(slot), None) {
                     set_status("正在删除槽位");
                     set_open(false);
                 }
-                return;
             }
-        }
-        if let Some(action) = protagonist_control_at(x, y) {
-            if action == PanelAction::Close {
-                set_open(false);
-                return;
-            }
-            if let PanelAction::SelectPhoto(i) = action {
-                SELECTED_PROTAGONIST.store(action.code() as u8, Relaxed);
-                photos::focus(i);
-                if photos::get(i).is_none() {
-                    bump_selection();
-                    set_status(format!("已选 {} · 空槽", photos::SLOTS[i].1));
-                    redraw();
-                    return;
+            _ => {}
+        },
+        PanelTarget::Model(action) => {
+            SELECTED_PROTAGONIST.store(action.code(), Relaxed);
+            let saved = match action {
+                PanelAction::SelectPhoto(slot) => {
+                    if photos::current() != Some(slot) {
+                        photos::focus(slot);
+                    }
+                    photos::get(slot).is_some()
                 }
-                let name = photos::SLOTS[i].1;
-                if !double_click {
-                    bump_selection();
-                    set_status(format!("已选 {name} · 双击应用"));
-                    redraw();
-                    return;
+                _ => {
+                    photos::reset();
+                    true
                 }
-                ACTION.store(action.code(), Relaxed);
-                set_status(format!("正在应用 {name}"));
-                set_open(false);
-                return;
-            }
-            let Some(name) = action.character_name() else {
-                return;
             };
-            SELECTED_PROTAGONIST.store(action.code() as u8, Relaxed);
-            if !double_click {
+            if saved && double_click {
+                apply_picked_model(action);
+            } else {
                 bump_selection();
-                set_status(format!("已选 {name} · 双击切换"));
-                redraw();
-                return;
+                let state = if saved { "双击切换" } else { "空槽" };
+                set_status(format!(
+                    "已选 {} · {state}",
+                    action.character_name().unwrap_or("模型")
+                ));
             }
-            ACTION.store(action.code(), Relaxed);
-            set_status(format!("正在切换 {name}"));
-            set_open(false);
         }
-        return;
-    }
-    if let Some(target) = page_at(x, y) {
-        show_page(target);
-        bump_selection();
-        set_status(format!("衣橱 · 第 {}/{} 页", target + 1, PAGES));
-        redraw();
-        return;
-    }
-    if let Some(slot) = slot_at(x, y) {
-        SELECTED_SLOT.store(slot as isize, Relaxed);
-        bump_selection();
-        if double_click {
-            if entry_filled(slot) {
-                ACTION.store(PanelAction::Apply.code(), Relaxed);
-                set_status(format!("正在应用 {}", entry_label(slot)));
-                // Hide immediately; the game thread consumes the queued action without
-                // waiting for the modal window's next frame.
-                set_open(false);
+        PanelTarget::Outfit(slot) => {
+            SELECTED_SLOT.store(slot as isize, Relaxed);
+            bump_selection();
+            let label = entry_label(slot);
+            if double_click && entry_filled(slot) {
+                apply_outfit(PanelAction::Apply, slot, label);
             } else {
-                set_status(format!("{} 正在加载", entry_label(slot)));
+                set_status(format!("已选 {label}"));
             }
-        } else {
-            set_status(format!("已选 {} · 双击穿戴", entry_label(slot)));
         }
-        return;
-    }
-    if let Some(action) = action_at(x, y) {
-        if action == PanelAction::Close {
-            set_open(false);
-            return;
-        }
-        ACTION.store(action.code(), Relaxed);
-        if matches!(action, PanelAction::Apply | PanelAction::SetDefault) {
-            set_status(if action == PanelAction::SetDefault {
-                "正在保存默认服装"
+        PanelTarget::PlayerOutfit(slot) => {
+            SELECTED_PLAYER_OUTFIT.store(slot as isize, Relaxed);
+            bump_selection();
+            let label = settings::slot_label(slot);
+            if double_click && settings::user_preset_filled(slot) {
+                apply_outfit(PanelAction::ApplyPlayerOutfit, slot, label);
             } else {
-                "正在应用所选服装"
-            });
-            set_open(false);
+                set_status(format!("已选 {label}"));
+            }
         }
+        PanelTarget::WardrobeAction(action, slot) => match (action, slot) {
+            (PanelAction::OpenPlayerOutfits, _) => {
+                clicked(PanelTarget::Tab(PanelTab::PlayerOutfits), false)
+            }
+            (PanelAction::Apply, Some(slot)) => apply_outfit(action, slot, entry_label(slot)),
+            (PanelAction::ApplyPlayerOutfit, Some(slot)) => {
+                apply_outfit(action, slot, settings::slot_label(slot))
+            }
+            _ => {
+                request_action(action, slot);
+            }
+        },
     }
 }
 
@@ -1892,11 +2395,12 @@ unsafe fn text_in_rect(
     if value.is_empty() {
         return;
     }
+    let localized = localize_ui(value);
     unsafe {
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, color);
-        let mut encoded = value.encode_utf16().collect::<Vec<_>>();
+        let mut encoded = localized.encode_utf16().collect::<Vec<_>>();
         DrawTextW(
             hdc,
             encoded.as_mut_ptr(),
@@ -1909,6 +2413,196 @@ unsafe fn text_in_rect(
         );
         SelectObject(hdc, old);
     }
+}
+
+/// Translate all panel text at the final drawing boundary so dynamic status messages, outfit
+/// labels, and static controls follow the same persistent language selection.
+fn localize_ui(value: &str) -> String {
+    if !settings::ui_is_english() {
+        return value.to_owned();
+    }
+    localize_english(value)
+}
+
+fn localize_english(value: &str) -> String {
+    const EXACT: &[(&str, &str)] = &[
+        ("造型工作台", "STYLE STUDIO"),
+        ("滚轮翻页", "Scroll to browse"),
+        ("= 或 Esc 关闭", "= or Esc to close"),
+        ("整套服装", "Outfits"),
+        ("人物模型", "Characters"),
+        ("我的套装", "My Outfits"),
+        ("穿戴所选", "Apply Selected"),
+        ("裸装", "Nude"),
+        ("切换衣服", "Toggle Outfit"),
+        ("关闭面板", "Close Panel"),
+        ("保存当前穿搭", "Save Current Outfit"),
+        ("查找", "Find NPC"),
+        ("下一人", "Next NPC"),
+        ("保存", "Save"),
+        ("使用槽位", "Use Slot"),
+        ("删除", "Delete"),
+        ("上一页", "Previous"),
+        ("下一页", "Next"),
+        ("原版露西亚", "Original Lucia"),
+        ("恢复原生", "Restore Default"),
+        ("特殊角色", "Special Character"),
+        ("Moore · 特殊角色", "Moore · Special Character"),
+        ("Mandy 原版套装", "Mandy Native Outfit"),
+        ("我的套装", "My Outfit"),
+        ("Mandy 原版", "Mandy Native"),
+        ("无效服装", "Invalid outfit"),
+        ("未知来源", "Unknown source"),
+        ("已就绪", "Ready"),
+        ("待加载", "Not loaded"),
+        ("已保存", "Saved"),
+        ("空槽", "Empty"),
+        ("使用中", "Active"),
+        ("点击卡片选择", "Click a card to select"),
+        ("应用所选模型", "Apply Selected Model"),
+        ("选空槽 → 查找 → 保存", "Select empty slot → Find → Save"),
+        (
+            "单击选中 · 双击穿戴 · 滚轮翻页",
+            "Click to select · Double-click to apply · Scroll to browse",
+        ),
+        (
+            "单击选中 · 双击切换 · 滚轮翻页",
+            "Click to select · Double-click to switch · Scroll to browse",
+        ),
+        (
+            "选一个槽位，再保存当前穿搭",
+            "Select a slot, then save your current outfit",
+        ),
+        (
+            "保存当前穿搭，不切换模型或服装。保存到已有槽会覆盖该槽。",
+            "Save your current outfit without changing models or clothes. Saving to a filled slot replaces it.",
+        ),
+        (
+            "单击选槽 · 保存当前穿搭 · 双击已保存的套装可直接穿戴",
+            "Click a slot to select · Save current outfit · Double-click a saved outfit to apply",
+        ),
+        ("MANDYLOVE++ · 我的套装", "MANDY'S CHARACTER STUDIO · MY OUTFITS"),
+        ("MANDYLOVE++ · 整套服装", "MANDY'S CHARACTER STUDIO · OUTFITS"),
+        ("MANDY · 高定衣橱", "MANDY'S CHARACTER STUDIO"),
+        ("MANDYLOVE++", "MANDY'S CHARACTER STUDIO"),
+        ("套装换装 · 模型切换", "Outfits · Character switching"),
+        ("已获得新服装", "Outfit acquired"),
+        ("获得服装", "Outfit acquired"),
+        ("已选 · 空槽", "Selected · Empty"),
+        ("Mandy 自带", "Mandy Native"),
+        ("已选", "Selected"),
+        ("当前", "Current"),
+        ("正在应用", "Applying"),
+        ("正在穿戴", "Applying"),
+        ("正在删除槽位", "Deleting slot"),
+        ("上一项操作还在处理", "The previous action is still processing"),
+        ("裸装开启", "Nude enabled"),
+        ("自由换装", "Free outfit"),
+        ("请选择本页服装", "Select an outfit on this page"),
+        ("已选 · ", "Selected · "),
+        ("已选 ", "Selected "),
+        ("当前 · ", "Current · "),
+        ("使用 ", "Using "),
+        ("套装 ", "Outfit "),
+        (" / ", " / "),
+        ("单击选中", "Click to select"),
+        ("双击切换", "Double-click to switch"),
+        ("双击穿戴", "Double-click to apply"),
+        ("滚轮翻页", "Scroll to browse"),
+        ("已保存 ", "Saved "),
+        ("第 ", "Page "),
+        (" 页", ""),
+        ("主角造型", "Character Studio"),
+        ("已选模型", "Selected model"),
+        ("角色", "Character"),
+        ("中文", "Chinese"),
+        ("首饰", "Jewelry"),
+        ("化妆", "Makeup"),
+        ("发型", "Hairstyle"),
+        ("服装", "Clothing"),
+        ("衣服", "Outfit"),
+        ("自定义", "Custom"),
+        ("切换", "Switch"),
+        ("已删除", "Deleted"),
+        ("已确认", "Confirmed"),
+        ("保存失败", "Save failed"),
+        ("保存成功", "Saved"),
+        ("应用失败", "Apply failed"),
+        ("应用成功", "Applied"),
+        ("读取中", "Loading"),
+        ("等待", "Waiting"),
+        ("当前模型", "Current model"),
+        ("已选槽位", "Selected slot"),
+        ("空槽位", "Empty slot"),
+        ("槽位", "slot"),
+        ("加载", "Load"),
+        ("打开", "Open"),
+        ("确认", "Confirm"),
+        ("应用", "Apply"),
+        ("选择", "Select"),
+        ("使用", "Use"),
+        ("空", "Empty"),
+        ("第", "Page "),
+        ("套装", "Outfit"),
+        ("泳装", "Swimwear"),
+        ("比基尼", "Bikini"),
+        ("牛仔短裤", "Denim shorts"),
+        ("做旧牛仔短裤", "Distressed denim shorts"),
+        ("牛仔裤", "Jeans"),
+        ("热裤", "Short shorts"),
+        ("短款T恤", "Cropped tee"),
+        ("短款背心", "Cropped tank"),
+        ("修身背心", "Fitted tank"),
+        ("休闲背心", "Casual tank"),
+        ("露腰背心", "Cropped tank"),
+        ("露腰上衣", "Cropped top"),
+        ("露脐T恤", "Crop tee"),
+        ("卡其短裤", "Khaki shorts"),
+        ("连衣裙", "Dress"),
+        ("迷你裙", "Mini skirt"),
+        ("紧身裙", "Fitted skirt"),
+        ("紧身裤", "Leggings"),
+        ("短款夹克", "Cropped jacket"),
+        ("牛仔夹克", "Denim jacket"),
+        ("夹克", "Jacket"),
+        ("高跟鞋", "Heels"),
+        ("裤袜", "Tights"),
+        ("丁字裤", "Thong"),
+        ("背心", "Tank"),
+        ("短裤", "Shorts"),
+        ("黑色", "Black"),
+        ("深色", "Dark"),
+        ("银色", "Silver"),
+        ("金属色", "Metallic"),
+        ("亮片", "Sequin"),
+        ("舞台", "Stage"),
+        ("舞者", "Dancer"),
+        ("套装", "Set"),
+        (" + ", " + "),
+    ];
+
+    let mut translated = value.to_owned();
+    for (source, target) in EXACT {
+        translated = translated.replace(source, target);
+    }
+    let mut english = String::with_capacity(translated.len());
+    let mut in_cjk = false;
+    for ch in translated.chars() {
+        let cjk = matches!(
+            ch as u32,
+            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+        );
+        if cjk {
+            if !in_cjk {
+                english.push_str("Details");
+                in_cjk = true;
+            }
+        } else {
+            in_cjk = false;
+            english.push(ch);
+        }
+    }
+    english
 }
 
 unsafe fn round_rect_colored(
@@ -1934,7 +2628,7 @@ unsafe fn round_rect_colored(
                 radius * 2,
             );
         } else {
-            let pen = CreatePen(PS_SOLID as i32, border_width, effective_border);
+            let pen = CreatePen(PS_SOLID, border_width, effective_border);
             if !pen.is_null() {
                 let old = SelectObject(hdc, pen);
                 RoundRect(
@@ -2058,12 +2752,48 @@ unsafe fn make_font(height: i32, weight: u32) -> HFONT {
     }
 }
 
-unsafe fn paint_tabs(hdc: HDC, font: HFONT, _white: u32, _muted: u32) {
-    let pulse = selection_pulse();
-    for (left, tab, label) in [
-        (180, PanelTab::Wardrobe, "整套服装"),
-        (500, PanelTab::Protagonist, "人物模型"),
-    ] {
+const PANEL_TABS: [(PanelTab, &str); 3] = [
+    (PanelTab::Wardrobe, "整套服装"),
+    (PanelTab::Protagonist, "人物模型"),
+    (PanelTab::PlayerOutfits, "我的套装"),
+];
+
+unsafe fn paint_tabs(hdc: HDC, font: HFONT, small: HFONT) {
+    unsafe {
+        round_rect_colored(hdc, rect(24, 78, 152, 418), 14, SURFACE, BORDER, 1);
+        text_in_rect(hdc, rect(36, 88, 128, 26), "造型工作台", small, GOLD, false);
+        text_in_rect(
+            hdc,
+            rect(36, 440, 128, 20),
+            "滚轮翻页",
+            small,
+            TEXT_MUTED,
+            false,
+        );
+        text_in_rect(
+            hdc,
+            rect(36, 464, 128, 20),
+            "= 或 Esc 关闭",
+            small,
+            TEXT_MUTED,
+            false,
+        );
+        paint_button(
+            hdc,
+            language_button_rect(),
+            if settings::ui_is_english() {
+                "EN  /  中文"
+            } else {
+                "中文  /  EN"
+            },
+            small,
+            LANGUAGE_BUTTON_MOTION,
+            true,
+            false,
+            false,
+        );
+    }
+    for (tab, label) in PANEL_TABS {
         let selected = panel_tab() == tab;
         let (hover, press) = interaction_levels(tab_motion(tab));
         let mut fill = if selected {
@@ -2073,45 +2803,224 @@ unsafe fn paint_tabs(hdc: HDC, font: HFONT, _white: u32, _muted: u32) {
         };
         fill = mix_color(fill, INK_PRESSED, press / 5);
         let border = if selected {
-            mix_color(GOLD, GOLD_BRIGHT, pulse.max(hover / 2))
+            mix_color(GOLD, GOLD_BRIGHT, hover / 2)
         } else {
             mix_color(BORDER, BORDER_HOVER, hover)
         };
-        let rect = RECT {
-            left,
-            top: TAB_Y,
-            right: left + TAB_W,
-            bottom: TAB_Y + TAB_H,
-        };
+        let bounds = tab_rect(tab);
         unsafe {
-            round_rect_colored(hdc, rect, 16, fill, border, if selected { 2 } else { 1 });
+            round_rect_colored(hdc, bounds, 12, fill, border, if selected { 2 } else { 1 });
             let text_color = if selected {
                 mix_color(TEXT, GOLD_BRIGHT, hover / 3)
             } else {
                 mix_color(TEXT_MUTED, TEXT, hover)
             };
-            text_in_rect(hdc, rect, label, font, text_color, true);
+            text_in_rect(hdc, bounds, label, font, text_color, true);
             if selected {
-                let underline = RECT {
-                    left: left + 122,
-                    top: TAB_Y + TAB_H - 5,
-                    right: left + TAB_W - 122,
-                    bottom: TAB_Y + TAB_H - 3,
-                };
-                round_rect_colored(hdc, underline, 1, GOLD_BRIGHT, NO_BORDER, 1);
+                round_rect_colored(
+                    hdc,
+                    rect(bounds.left + 7, bounds.top + 10, 3, TAB_H - 20),
+                    2,
+                    GOLD_BRIGHT,
+                    NO_BORDER,
+                    1,
+                );
             }
         }
     }
 }
 
-const PHOTO_BUTTONS: [&str; 5] = ["查找", "下一人", "保存", "应用", "删除"];
+const PHOTO_BUTTONS: [&str; 5] = ["查找", "下一人", "保存", "使用槽位", "删除"];
+
+fn photo_button_rect(index: usize) -> RECT {
+    rect(
+        CONTENT_X + index as i32 * PHOTO_BUTTON_STEP,
+        PHOTO_BUTTON_Y,
+        PHOTO_BUTTON_W,
+        44,
+    )
+}
+
 fn photo_button(x: i32, y: i32) -> Option<usize> {
-    (0..5)
-        .find(|&i| {
-            let left = 24 + 180 * i;
-            (left..left + 172).contains(&x) && (376..420).contains(&y)
-        })
-        .map(|i| i as usize)
+    (0..PHOTO_BUTTONS.len()).find(|&index| hit_rect(photo_button_rect(index), x, y))
+}
+
+unsafe fn paint_button(
+    hdc: HDC,
+    bounds: RECT,
+    label: &str,
+    font: HFONT,
+    motion: isize,
+    enabled: bool,
+    primary: bool,
+    danger: bool,
+) {
+    let (hover, press) = if enabled {
+        interaction_levels(motion)
+    } else {
+        (0, 0)
+    };
+    let (base, hot, border) = if !enabled {
+        (SURFACE, SURFACE, BORDER)
+    } else if primary {
+        (SURFACE_PRIMARY, SURFACE_PRIMARY_HOVER, GOLD)
+    } else if danger {
+        (SURFACE_DANGER, SURFACE_DANGER_HOVER, ROSE)
+    } else {
+        (SURFACE_BUTTON, SURFACE_BUTTON_HOVER, BORDER)
+    };
+    let fill = mix_color(mix_color(base, hot, hover), INK_PRESSED, press / 5);
+    unsafe {
+        round_rect_colored(
+            hdc,
+            bounds,
+            12,
+            fill,
+            mix_color(border, GOLD_BRIGHT, hover / 3),
+            1,
+        );
+        text_in_rect(
+            hdc,
+            bounds,
+            label,
+            font,
+            if enabled { TEXT } else { TEXT_DIM },
+            true,
+        );
+    }
+}
+
+unsafe fn paint_pagination(hdc: HDC, tab: PanelTab, font: HFONT) {
+    let (current, pages) = page_position(tab);
+    for (direction, label) in [
+        (PageDirection::Previous, "上一页"),
+        (PageDirection::Next, "下一页"),
+    ] {
+        let enabled = apply_page_delta(current, pages, direction.step()) != current;
+        unsafe {
+            paint_button(
+                hdc,
+                nav_rect(tab, direction),
+                label,
+                font,
+                page_motion(tab, direction),
+                enabled,
+                false,
+                false,
+            );
+        }
+    }
+    let bounds = rect(
+        712,
+        nav_rect(tab, PageDirection::Previous).top + 1,
+        112,
+        PAGE_NAV_H - 2,
+    );
+    unsafe {
+        round_rect_colored(hdc, bounds, 12, SURFACE, BORDER, 1);
+        text_in_rect(
+            hdc,
+            bounds,
+            &format!("{} / {}", current + 1, pages),
+            font,
+            GOLD_BRIGHT,
+            true,
+        );
+    }
+}
+
+unsafe fn paint_panel_status(hdc: HDC, font: HFONT, default: &str) {
+    let status = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    let text = if status.is_empty() { default } else { &status };
+    unsafe {
+        round_rect_colored(
+            hdc,
+            rect(24, 506, CONTENT_RIGHT - 24, 28),
+            10,
+            SURFACE,
+            BORDER,
+            1,
+        );
+        ellipse_colored(hdc, rect(38, 516, 8, 8), GOLD);
+        text_in_rect(
+            hdc,
+            rect(56, 506, CONTENT_RIGHT - 72, 28),
+            text,
+            font,
+            TEXT_MUTED,
+            false,
+        );
+    }
+}
+
+unsafe fn paint_player_outfits(hdc: HDC, title: HFONT, body: HFONT, detail: HFONT) {
+    let selected = player_outfit_slot();
+    unsafe {
+        text_in_rect(
+            hdc,
+            rect(34, 16, 480, 40),
+            "MANDYLOVE++ · 我的套装",
+            title,
+            TEXT,
+            false,
+        );
+        text_in_rect(
+            hdc,
+            rect(CONTENT_X, 88, 700, 36),
+            "保存当前穿搭，不切换模型或服装。保存到已有槽会覆盖该槽。",
+            detail,
+            TEXT_MUTED,
+            false,
+        );
+        for index in 0..settings::USER_PRESET_SLOTS {
+            let slot = settings::USER_PRESET_START + index;
+            let bounds = slot_rect(index);
+            let filled = settings::user_preset_filled(slot);
+            let (hover, press) = interaction_levels(PanelTarget::PlayerOutfit(slot).motion());
+            let marked = selected == Some(slot);
+            let base = if marked { SURFACE_SELECTED } else { SURFACE };
+            let fill = mix_color(
+                mix_color(base, SURFACE_HOVER, hover / 2),
+                INK_PRESSED,
+                press / 5,
+            );
+            round_rect_colored(hdc, bounds, 12, fill, if marked { GOLD } else { BORDER }, 1);
+            text_in_rect(
+                hdc,
+                rect(bounds.left + 14, bounds.top, 125, SLOT_H),
+                &settings::slot_label(slot),
+                body,
+                TEXT,
+                false,
+            );
+            text_in_rect(
+                hdc,
+                rect(bounds.right - 78, bounds.top, 66, SLOT_H),
+                if filled { "已保存" } else { "空槽" },
+                detail,
+                if filled { SUCCESS } else { TEXT_DIM },
+                true,
+            );
+        }
+        for (index, action, label) in PLAYER_OUTFIT_BUTTONS {
+            let target = player_outfit_action(action);
+            paint_button(
+                hdc,
+                wardrobe_button_rect(index),
+                label,
+                detail,
+                target.map_or(NO_HOVER, PanelTarget::motion),
+                target.is_some(),
+                action == PanelAction::ApplyPlayerOutfit,
+                false,
+            );
+        }
+        paint_panel_status(
+            hdc,
+            detail,
+            "单击选槽 · 保存当前穿搭 · 双击已保存的套装可直接穿戴",
+        );
+    }
 }
 unsafe fn paint_protagonist_page(
     hdc: HDC,
@@ -2136,6 +3045,7 @@ unsafe fn paint_protagonist_page(
         });
     let page = protagonist_page();
     let pulse = selection_pulse();
+    let selected_action = selected_protagonist_action();
     unsafe {
         round_rect_colored(
             hdc,
@@ -2196,38 +3106,52 @@ unsafe fn paint_protagonist_page(
             true,
         );
         let current_pill = RECT {
-            left: 34,
-            top: 96,
-            right: 610,
-            bottom: 122,
+            left: CONTENT_X,
+            top: 81,
+            right: CONTENT_RIGHT,
+            bottom: 112,
         };
         round_rect_colored(hdc, current_pill, 13, SURFACE_ACTIVE, BORDER, 1);
         ellipse_colored(
             hdc,
             RECT {
-                left: 48,
-                top: 104,
-                right: 58,
-                bottom: 114,
+                left: CONTENT_X + 14,
+                top: 91,
+                right: CONTENT_X + 24,
+                bottom: 101,
             },
             SUCCESS,
         );
         text_in_rect(
             hdc,
             RECT {
-                left: 68,
-                top: 96,
-                right: 596,
-                bottom: 122,
+                left: CONTENT_X + 34,
+                top: 81,
+                right: 545,
+                bottom: 112,
             },
-            &format!("当前 · {current_label}    ·    单击选中，双击切换"),
+            &format!("当前模型 · {current_label}"),
             detail_font,
             TEXT,
             false,
         );
+        text_in_rect(
+            hdc,
+            RECT {
+                left: 560,
+                top: 81,
+                right: 911,
+                bottom: 112,
+            },
+            &selected_action
+                .and_then(PanelAction::character_name)
+                .map_or_else(|| "点击卡片选择".into(), |name| format!("已选 · {name}")),
+            detail_font,
+            GOLD_BRIGHT,
+            false,
+        );
 
-        let focus = photos::current();
-        let selected_action = selected_protagonist_action();
+        let focus = selected_photo();
         for (index, &(action, id, label, detail)) in
             protagonist_cards_on_page(page).iter().enumerate()
         {
@@ -2238,12 +3162,8 @@ unsafe fn paint_protagonist_page(
                 right: left + width,
                 bottom: top + height,
             };
-            let action_active = match action {
-                PanelAction::SelectPhoto(i) => selected_custom == Some(i),
-                _ => false,
-            };
             let action_selected = selected_action == Some(action);
-            let active = action_active || selected.id == id;
+            let active = model_card_is_current(action, id, selected.id, selected_custom);
             let focused = action_selected
                 || matches!(action, PanelAction::SelectPhoto(i) if focus == Some(i));
             let (hover, press) = interaction_levels(card_motion(action));
@@ -2311,7 +3231,12 @@ unsafe fn paint_protagonist_page(
             let state = if active {
                 Some(("使用中", SUCCESS))
             } else if action_selected {
-                Some(("已选 · 双击", GOLD_BRIGHT))
+                Some(match action {
+                    PanelAction::SelectPhoto(i) if !photos::recorded(i) => {
+                        ("已选 · 空槽", GOLD_BRIGHT)
+                    }
+                    _ => ("已选", GOLD_BRIGHT),
+                })
             } else if let PanelAction::SelectPhoto(i) = action {
                 Some(if photos::recorded(i) {
                     ("已保存", SUCCESS)
@@ -2337,174 +3262,56 @@ unsafe fn paint_protagonist_page(
                 );
             }
         }
-        let info = RECT {
-            left: 24,
-            top: 330,
-            right: 936,
-            bottom: 368,
-        };
+        let info = rect(CONTENT_X, MODEL_NAV_Y, 392, PAGE_NAV_H);
         round_rect_colored(hdc, info, 12, SURFACE, BORDER, 1);
-        ellipse_colored(
-            hdc,
-            RECT {
-                left: 40,
-                top: 344,
-                right: 50,
-                bottom: 354,
-            },
-            GOLD,
-        );
-        let description = shorten(&photos::describe(), 58);
+        let description = if focus.is_some() {
+            photos::describe()
+        } else {
+            "选空槽 → 查找 → 保存".to_owned()
+        };
         text_in_rect(
             hdc,
-            RECT {
-                left: 62,
-                top: 330,
-                right: 920,
-                bottom: 368,
-            },
+            rect(CONTENT_X + 12, MODEL_NAV_Y, 368, PAGE_NAV_H),
             &description,
-            small_font,
+            detail_font,
             TEXT,
             false,
         );
-        if let Some(i) = focus {
-            for (n, label) in PHOTO_BUTTONS.iter().enumerate() {
-                let left = 24 + 180 * n as i32;
-                let enabled = match n {
-                    0..=2 => true,
-                    3 | 4 => photos::get(i).is_some(),
-                    _ => false,
-                };
-                let (hover, press) = interaction_levels(photo_motion(n));
-                let mut fill = if enabled {
-                    mix_color(SURFACE_BUTTON, SURFACE_BUTTON_HOVER, hover)
-                } else {
-                    SURFACE
-                };
-                fill = mix_color(fill, INK_PRESSED, press / 5);
-                round_rect_colored(
-                    hdc,
-                    RECT {
-                        left,
-                        top: 376,
-                        right: left + 172,
-                        bottom: 420,
-                    },
-                    13,
-                    fill,
-                    if enabled {
-                        mix_color(BORDER, GOLD, hover / 2)
-                    } else {
-                        BORDER
-                    },
-                    1,
-                );
-                text_in_rect(
-                    hdc,
-                    RECT {
-                        left,
-                        top: 376,
-                        right: left + 172,
-                        bottom: 420,
-                    },
-                    label,
-                    body_font,
-                    if enabled {
-                        mix_color(TEXT_MUTED, TEXT, hover)
-                    } else {
-                        TEXT_DIM
-                    },
-                    true,
-                );
-            }
-        } else {
-            round_rect_colored(
+        paint_pagination(hdc, PanelTab::Protagonist, detail_font);
+        for (index, label) in PHOTO_BUTTONS.iter().enumerate() {
+            let enabled = focus.is_some_and(|slot| photo_button_enabled(index, slot));
+            paint_button(
                 hdc,
-                RECT {
-                    left: 24,
-                    top: 376,
-                    right: 936,
-                    bottom: 420,
-                },
-                13,
-                SURFACE,
-                BORDER,
-                1,
-            );
-            text_in_rect(
-                hdc,
-                RECT {
-                    left: 44,
-                    top: 376,
-                    right: 916,
-                    bottom: 420,
-                },
-                "选择自定义槽 → 查找附近女性 → 保存",
+                photo_button_rect(index),
+                label,
                 small_font,
-                TEXT_MUTED,
-                false,
+                photo_motion(index),
+                enabled,
+                index == 2,
+                index == 4,
             );
         }
-
-        let close = RECT {
-            left: 730,
-            top: 440,
-            right: 940,
-            bottom: 440 + ACTION_H,
-        };
-        let (close_hover, close_press) = interaction_levels(card_motion(PanelAction::Close));
-        let close_fill = mix_color(
-            mix_color(SURFACE_BUTTON, SURFACE_BUTTON_HOVER, close_hover),
-            INK_PRESSED,
-            close_press / 5,
-        );
-        round_rect_colored(
+        paint_button(
             hdc,
-            close,
-            16,
-            close_fill,
-            mix_color(BORDER, GOLD, close_hover / 2),
-            1,
-        );
-        text_in_rect(hdc, close, "关闭面板", body_font, TEXT, true);
-
-        let status = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let footer = if status.is_empty() {
-            "单击选中 · 双击应用"
-        } else {
-            &status
-        };
-        let status_rect = RECT {
-            left: 24,
-            top: 500,
-            right: 936,
-            bottom: 532,
-        };
-        round_rect_colored(hdc, status_rect, 12, SURFACE, BORDER, 1);
-        ellipse_colored(
-            hdc,
-            RECT {
-                left: 40,
-                top: 511,
-                right: 50,
-                bottom: 521,
-            },
-            GOLD,
-        );
-        text_in_rect(
-            hdc,
-            RECT {
-                left: 62,
-                top: 500,
-                right: 920,
-                bottom: 532,
-            },
-            footer,
-            detail_font,
-            TEXT_MUTED,
+            model_apply_rect(),
+            "应用所选模型",
+            small_font,
+            MODEL_APPLY_MOTION,
+            selected_model_to_apply().is_some(),
+            true,
             false,
         );
+        paint_button(
+            hdc,
+            model_close_rect(),
+            "关闭面板",
+            small_font,
+            PanelTarget::Close.motion(),
+            true,
+            false,
+            false,
+        );
+        paint_panel_status(hdc, detail_font, "单击选中 · 双击切换 · 滚轮翻页");
     }
 }
 
@@ -2556,7 +3363,7 @@ unsafe fn paint(hwnd: HWND) {
                 left: 0,
                 top: 0,
                 right: WIDTH,
-                bottom: 128,
+                bottom: 68,
             },
             HEADER_TOP,
             HEADER_BOTTOM,
@@ -2581,18 +3388,22 @@ unsafe fn paint(hwnd: HWND) {
         let detail_font = make_font(14, FW_NORMAL);
         let tiny_font = make_font(12, FW_NORMAL);
 
-        paint_tabs(hdc, body_font, TEXT, TEXT_MUTED);
-        if panel_tab() == PanelTab::Protagonist {
-            paint_protagonist_page(
-                hdc,
-                title_font,
-                body_font,
-                small_font,
-                detail_font,
-                TEXT,
-                TEXT_MUTED,
-                SUCCESS,
-            );
+        paint_tabs(hdc, body_font, detail_font);
+        if panel_tab() != PanelTab::Wardrobe {
+            if panel_tab() == PanelTab::PlayerOutfits {
+                paint_player_outfits(hdc, title_font, small_font, detail_font);
+            } else {
+                paint_protagonist_page(
+                    hdc,
+                    title_font,
+                    body_font,
+                    small_font,
+                    detail_font,
+                    TEXT,
+                    TEXT_MUTED,
+                    SUCCESS,
+                );
+            }
             DeleteObject(title_font);
             DeleteObject(body_font);
             DeleteObject(small_font);
@@ -2620,7 +3431,7 @@ unsafe fn paint(hwnd: HWND) {
                 right: 650,
                 bottom: 52,
             },
-            "MANDY · 高定衣橱",
+            "MANDYLOVE++ · 整套服装",
             title_font,
             TEXT,
             false,
@@ -2633,36 +3444,36 @@ unsafe fn paint(hwnd: HWND) {
                 right: 936,
                 bottom: 48,
             },
-            &format!("原版 9  ·  精选 {}", roster::GUEST_OUTFITS.len()),
+            &format!("Mandy 自带 9  ·  精选 {}", roster::GUEST_OUTFITS.len()),
             detail_font,
             TEXT_MUTED,
             true,
         );
 
         let applied_slot = settings::wardrobe_slot();
-        let selected_slot = selected_slot();
+        let selected_slot = visible_outfit_selection();
         let current = if crate::wears::naked_on() {
             "裸装开启".to_string()
         } else if settings::native_preset() {
-            format!("原版套装 {}/9", settings::look(0) + 1)
+            format!("Mandy 自带 {}/9", settings::look(0) + 1)
         } else if settings::wardrobe_preset() {
             format!("使用 {}", shorten(&settings::slot_label(applied_slot), 12))
         } else {
-            "玩家原装".to_string()
+            "自由换装".to_string()
         };
         let current_pill = RECT {
-            left: 34,
+            left: CONTENT_X,
             top: 98,
-            right: 926,
+            right: CONTENT_RIGHT,
             bottom: 128,
         };
         round_rect_colored(hdc, current_pill, 13, SURFACE_ACTIVE, BORDER, 1);
         ellipse_colored(
             hdc,
             RECT {
-                left: 48,
+                left: CONTENT_X + 14,
                 top: 108,
-                right: 58,
+                right: CONTENT_X + 24,
                 bottom: 118,
             },
             SUCCESS,
@@ -2670,7 +3481,7 @@ unsafe fn paint(hwnd: HWND) {
         text_in_rect(
             hdc,
             RECT {
-                left: 70,
+                left: CONTENT_X + 34,
                 top: 98,
                 right: 650,
                 bottom: 128,
@@ -2688,7 +3499,10 @@ unsafe fn paint(hwnd: HWND) {
                 right: 916,
                 bottom: 128,
             },
-            &format!("已选 · {}", shorten(&entry_label(selected_slot), 13)),
+            &selected_slot.map_or_else(
+                || "请选择本页服装".into(),
+                |slot| format!("已选 · {}", shorten(&entry_label(slot), 13)),
+            ),
             detail_font,
             GOLD_BRIGHT,
             true,
@@ -2698,12 +3512,9 @@ unsafe fn paint(hwnd: HWND) {
         let first = page() * PAGE_SLOTS;
         let end = (first + PAGE_SLOTS).min(PANEL_SLOTS);
         for slot in first..end {
-            let visible = slot - first;
-            let col = (visible % SLOT_COLS) as i32;
-            let row = (visible / SLOT_COLS) as i32;
-            let left = SLOT_X + col * (SLOT_W + SLOT_GAP_X);
-            let top = SLOT_Y + row * (SLOT_H + SLOT_GAP_Y);
-            let selected = slot == selected_slot;
+            let rect = slot_rect(slot - first);
+            let (left, top) = (rect.left, rect.top);
+            let selected = Some(slot) == selected_slot;
             let owned = slot_resources_loaded(slot);
             let (hover, press) = interaction_levels(slot_motion(slot));
             let mut fill = if selected {
@@ -2716,12 +3527,6 @@ unsafe fn paint(hwnd: HWND) {
                 mix_color(GOLD, GOLD_BRIGHT, pulse.max(hover / 2))
             } else {
                 mix_color(BORDER, BORDER_HOVER, hover)
-            };
-            let rect = RECT {
-                left,
-                top,
-                right: left + SLOT_W,
-                bottom: top + SLOT_H,
             };
             round_rect_colored(
                 hdc,
@@ -2758,11 +3563,21 @@ unsafe fn paint(hwnd: HWND) {
                 )
             };
             let source = shorten(&source, 10);
+            let description = if settings::ui_is_english() {
+                let translated = localize_english(&description);
+                if translated.contains("Details") && is_guest_slot(slot) {
+                    format!("Outfit {:03}", slot - settings::NATIVE_PRESET_SLOTS + 1)
+                } else {
+                    translated
+                }
+            } else {
+                description
+            };
             let description = shorten(&description, 15);
             let (state, state_color, state_bg) = if owned {
-                ("已拥有", SUCCESS, SUCCESS_BG)
+                ("已就绪", SUCCESS, SUCCESS_BG)
             } else {
-                ("未拥有", WARNING, WARNING_BG)
+                ("待加载", WARNING, WARNING_BG)
             };
             text_in_rect(
                 hdc,
@@ -2800,117 +3615,22 @@ unsafe fn paint(hwnd: HWND) {
             text_in_rect(hdc, state_rect, state, tiny_font, state_color, true);
         }
 
-        for (left, width, label, target) in [
-            (40, 96, "上一页", page().saturating_sub(1)),
-            (824, 96, "下一页", (page() + 1).min(PAGES - 1)),
-        ] {
-            let (hover, press) = interaction_levels(page_motion(target));
-            let fill = mix_color(
-                mix_color(SURFACE_BUTTON, SURFACE_BUTTON_HOVER, hover),
-                INK_PRESSED,
-                press / 5,
+        paint_pagination(hdc, PanelTab::Wardrobe, detail_font);
+        for (index, (action, label)) in WARDROBE_BUTTONS.into_iter().enumerate() {
+            let primary = action == PanelAction::Apply;
+            let enabled = !primary || selected_slot.is_some_and(entry_filled);
+            paint_button(
+                hdc,
+                wardrobe_button_rect(index),
+                label,
+                small_font,
+                action_motion(action),
+                enabled,
+                primary,
+                action == PanelAction::Naked,
             );
-            let rect = RECT {
-                left,
-                top: PAGE_NAV_Y,
-                right: left + width,
-                bottom: PAGE_NAV_Y + PAGE_NAV_H,
-            };
-            round_rect_colored(hdc, rect, 13, fill, mix_color(BORDER, GOLD, hover / 2), 1);
-            text_in_rect(hdc, rect, label, detail_font, TEXT, true);
         }
-        let page_badge = RECT {
-            left: 402,
-            top: PAGE_NAV_Y + 1,
-            right: 558,
-            bottom: PAGE_NAV_Y + PAGE_NAV_H - 1,
-        };
-        round_rect_colored(hdc, page_badge, 12, SURFACE, BORDER, 1);
-        text_in_rect(
-            hdc,
-            page_badge,
-            &format!("{} / {}", page() + 1, PAGES),
-            detail_font,
-            GOLD_BRIGHT,
-            true,
-        );
-
-        for (left, width, label, action, primary, danger) in [
-            (24, 172, "立即穿戴", PanelAction::Apply, true, false),
-            (204, 172, "裸装", PanelAction::Naked, false, true),
-            (384, 172, "恢复默认", PanelAction::Restore, false, false),
-            (564, 172, "设为默认", PanelAction::SetDefault, false, false),
-            (744, 172, "关闭面板", PanelAction::Close, false, false),
-        ] {
-            let (hover, press) = interaction_levels(action_motion(action));
-            let base = if primary {
-                SURFACE_PRIMARY
-            } else if danger {
-                SURFACE_DANGER
-            } else {
-                SURFACE_BUTTON
-            };
-            let hover_fill = if primary {
-                SURFACE_PRIMARY_HOVER
-            } else if danger {
-                SURFACE_DANGER_HOVER
-            } else {
-                SURFACE_BUTTON_HOVER
-            };
-            let fill = mix_color(mix_color(base, hover_fill, hover), INK_PRESSED, press / 5);
-            let rect = RECT {
-                left,
-                top: ACTION_ROW_Y,
-                right: left + width,
-                bottom: ACTION_ROW_Y + ACTION_H,
-            };
-            let border = if primary {
-                mix_color(GOLD, GOLD_BRIGHT, hover)
-            } else if danger {
-                mix_color(ROSE, GOLD_BRIGHT, hover / 2)
-            } else {
-                mix_color(BORDER, GOLD, hover / 2)
-            };
-            round_rect_colored(hdc, rect, 15, fill, border, if primary { 2 } else { 1 });
-            text_in_rect(hdc, rect, label, small_font, TEXT, true);
-        }
-
-        let status = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let footer = if status.is_empty() {
-            "单击选中 · 双击穿戴 · 模型保留原版发型与妆容"
-        } else {
-            &status
-        };
-        let status_rect = RECT {
-            left: 24,
-            top: 504,
-            right: 928,
-            bottom: 532,
-        };
-        round_rect_colored(hdc, status_rect, 12, SURFACE, BORDER, 1);
-        ellipse_colored(
-            hdc,
-            RECT {
-                left: 40,
-                top: 515,
-                right: 50,
-                bottom: 525,
-            },
-            GOLD,
-        );
-        text_in_rect(
-            hdc,
-            RECT {
-                left: 62,
-                top: 504,
-                right: 916,
-                bottom: 532,
-            },
-            footer,
-            detail_font,
-            TEXT_MUTED,
-            false,
-        );
+        paint_panel_status(hdc, detail_font, "单击选中 · 双击穿戴 · 滚轮翻页");
 
         DeleteObject(title_font);
         DeleteObject(body_font);
@@ -3028,9 +3748,32 @@ mod tests {
             }
         }
         show_page(2);
-        assert_eq!(page_at(41, PAGE_NAV_Y + 1), Some(1));
-        assert_eq!(page_at(825, PAGE_NAV_Y + 1), Some(3));
-        assert_eq!(page_at(500, PAGE_NAV_Y + 1), None);
+        let tab = PanelTab::Wardrobe;
+        let previous = nav_rect(tab, PageDirection::Previous);
+        let next = nav_rect(tab, PageDirection::Next);
+        assert_eq!(
+            page_at(tab, previous.left, previous.top),
+            Some(PageDirection::Previous)
+        );
+        assert_eq!(page_at(tab, next.left, next.top), Some(PageDirection::Next));
+        assert_eq!(page_at(tab, 750, PAGE_NAV_Y + 1), None);
+        show_page(0);
+        assert_eq!(page_at(tab, previous.left, previous.top), None);
+        show_page(PAGES - 1);
+        assert_eq!(page_at(tab, next.left, next.top), None);
+    }
+
+    #[test]
+    fn english_ui_localizes_controls_and_replaces_unknown_chinese_runs() {
+        assert_eq!(localize_english("整套服装"), "Outfits");
+        assert_eq!(
+            localize_english("单击选中 · 双击穿戴 · 滚轮翻页"),
+            "Click to select · Double-click to apply · Scroll to browse"
+        );
+        assert_eq!(localize_english("神秘服饰"), "Details");
+        assert!(!localize_english("已选 · 未知服饰").chars().any(|ch| {
+            matches!(ch as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+        }));
     }
 
     #[test]
@@ -3043,35 +3786,71 @@ mod tests {
         );
         assert_eq!(preferred_open_slot(-1, 7), 7);
         assert_eq!(preferred_open_slot(PANEL_SLOTS as isize, 2), 2);
+        assert_eq!(preferred_open_slot(-1, settings::USER_PRESET_START + 4), 0);
     }
 
     #[test]
     fn every_visible_action_has_a_distinct_hit_rectangle() {
-        let points = [
-            (25, ACTION_ROW_Y + 1, Some(PanelAction::Apply)),
-            (205, ACTION_ROW_Y + 1, Some(PanelAction::Naked)),
-            (385, ACTION_ROW_Y + 1, Some(PanelAction::Restore)),
-            (565, ACTION_ROW_Y + 1, Some(PanelAction::SetDefault)),
-            (745, ACTION_ROW_Y + 1, Some(PanelAction::Close)),
-        ];
-        for (x, y, expected) in points {
-            assert_eq!(action_at(x, y), expected);
+        for (index, (expected, _)) in WARDROBE_BUTTONS.into_iter().enumerate() {
+            let r = wardrobe_button_rect(index);
+            assert_eq!(action_at(r.left, r.top), Some(expected));
+            assert_eq!(action_at(r.right, r.top), None);
+            assert_eq!(action_at(r.left, r.bottom), None);
         }
     }
 
     #[test]
-    fn only_wardrobe_and_protagonist_tabs_are_visible() {
-        assert_eq!(tab_at(181, TAB_Y + 1), Some(PanelTab::Wardrobe));
-        assert_eq!(tab_at(501, TAB_Y + 1), Some(PanelTab::Protagonist));
-        assert_eq!(tab_at(481, TAB_Y + 1), None);
-        assert_eq!(tab_at(781, TAB_Y + 1), None);
-        assert_eq!(tab_at(500, 308), None);
+    fn explicit_model_apply_has_its_own_button_and_accepts_only_ready_models() {
+        assert!(model_apply_at(MODEL_APPLY_LEFT, MODEL_ACTION_Y));
+        assert!(!model_apply_at(MODEL_APPLY_RIGHT, MODEL_ACTION_Y));
+        assert!(!model_apply_at(MODEL_APPLY_LEFT, MODEL_ACTION_Y + ACTION_H));
+        assert_eq!(
+            protagonist_control_at_page(MODEL_APPLY_LEFT, MODEL_ACTION_Y, 0),
+            None
+        );
+        assert_eq!(
+            applicable_model(Some(PanelAction::SelectVicki), |_| false),
+            Some((PanelAction::SelectVicki, "Vicki"))
+        );
+        assert_eq!(applicable_model(None, |_| true), None);
+        assert_eq!(applicable_model(Some(PanelAction::Close), |_| true), None);
+        assert_eq!(
+            applicable_model(Some(PanelAction::SelectPhoto(2)), |_| false),
+            None
+        );
+        assert_eq!(
+            applicable_model(Some(PanelAction::SelectPhoto(2)), |i| i == 2),
+            Some((PanelAction::SelectPhoto(2), photos::SLOTS[2].1))
+        );
+    }
+
+    #[test]
+    fn a_custom_model_does_not_mark_the_builtin_fallback_as_current() {
+        for current in 0..photos::SLOTS.len() {
+            let active = PROTAGONIST_CARDS
+                .iter()
+                .filter(|&&(action, id, ..)| {
+                    model_card_is_current(action, id, "mandy", Some(current))
+                })
+                .count();
+            assert_eq!(active, 1);
+        }
+    }
+
+    #[test]
+    fn navigational_tabs_match_their_drawn_bounds() {
+        for (tab, _) in PANEL_TABS {
+            let r = tab_rect(tab);
+            assert_eq!(tab_at(r.left, r.top), Some(tab));
+            assert_eq!(tab_at(r.right, r.top), None);
+            assert_eq!(tab_at(r.left, r.bottom), None);
+        }
     }
 
     #[test]
     fn all_protagonist_cards_have_non_overlapping_paged_hit_rectangles() {
         assert_eq!(PROTAGONIST_CARDS.len(), 4 + photos::SLOTS.len());
-        assert_eq!(PROTAGONIST_PAGES, 1);
+        assert_eq!(PROTAGONIST_PAGES, 4);
         let mut character_ids = std::collections::HashSet::new();
         for page in 0..PROTAGONIST_PAGES {
             let mut hit_points = std::collections::HashSet::new();
@@ -3102,26 +3881,36 @@ mod tests {
             }
         }
         assert_eq!(
-            protagonist_control_at_page(731, 441, 0),
+            protagonist_control_at_page(model_close_rect().left, MODEL_ACTION_Y, 0),
             Some(PanelAction::Close)
         );
-        assert_eq!(protagonist_control_at_page(215, 130, 0), None);
-        assert_eq!(protagonist_nav_at_page(41, 441, 0), None);
+        let nav = nav_rect(PanelTab::Protagonist, PageDirection::Next);
+        assert_eq!(protagonist_control_at_page(nav.left, nav.top, 0), None);
+        let (left, top, ..) = protagonist_card_rect(4);
         assert_eq!(
-            protagonist_control_at_page(769, 125, 0),
+            protagonist_control_at_page(left, top, 0),
             Some(PanelAction::SelectPhoto(0))
         );
+        let (left, top, ..) = protagonist_card_rect(3);
+        assert_eq!(
+            protagonist_control_at_page(left, top, 3),
+            Some(PanelAction::SelectPhoto(29))
+        );
+        let mut codes = std::collections::HashSet::new();
         for i in 0..photos::SLOTS.len() {
             for action in [
+                PanelAction::SelectPhoto(i),
                 PanelAction::SearchPhoto(i),
                 PanelAction::ConfirmPhoto(i),
                 PanelAction::DeletePhoto(i),
             ] {
+                assert!(codes.insert(action.code()));
                 assert_eq!(PanelAction::from_code(action.code()), Some(action));
             }
         }
-        for n in 0..5 {
-            assert_eq!(photo_button(25 + n * 180, 385), Some(n as usize));
+        for n in 0..PHOTO_BUTTONS.len() {
+            let r = photo_button_rect(n);
+            assert_eq!(photo_button(r.left, r.top), Some(n));
         }
     }
 
@@ -3161,7 +3950,7 @@ mod tests {
         let ids = [
             tab_motion(PanelTab::Wardrobe),
             tab_motion(PanelTab::Protagonist),
-            page_motion(1),
+            page_motion(PanelTab::Wardrobe, PageDirection::Next),
             slot_motion(0),
             action_motion(PanelAction::Apply),
             card_motion(PanelAction::Apply),
@@ -3216,13 +4005,13 @@ mod tests {
             down_at: first_down,
             x: 120,
             y: 180,
-            target: 42,
+            target: PanelTarget::Outfit(42),
         };
         let second = PanelClick {
             down_at: first_down + Duration::from_millis(220),
             x: 123,
             y: 182,
-            target: 42,
+            target: PanelTarget::Outfit(42),
         };
         assert!(panel_double_click(
             Some(first),
@@ -3234,7 +4023,7 @@ mod tests {
         assert!(!panel_double_click(
             Some(first),
             PanelClick {
-                target: 43,
+                target: PanelTarget::Outfit(43),
                 ..second
             },
             Duration::from_millis(500),
@@ -3258,5 +4047,121 @@ mod tests {
             8,
             8
         ));
+    }
+
+    fn click_at(target: PanelTarget, down_at: Instant) -> PanelClick {
+        PanelClick {
+            down_at,
+            target,
+            x: 120,
+            y: 180,
+        }
+    }
+
+    fn release(
+        sequence: &mut ClickSequence,
+        at: Option<PanelClick>,
+    ) -> Option<(PanelTarget, bool)> {
+        sequence.up(at, Duration::from_millis(500), (8, 8), (4, 4))
+    }
+
+    #[test]
+    fn rapid_card_navigation_and_drag_never_apply_an_outfit() {
+        let at = Instant::now();
+        let first = PanelTarget::Outfit(7);
+        let next = PanelTarget::Page(PanelTab::Wardrobe, PageDirection::Next);
+        let card = click_at(first, at);
+        let page = click_at(next, at + Duration::from_millis(100));
+        let mut sequence = ClickSequence::new();
+        sequence.down(Some(card));
+        assert_eq!(release(&mut sequence, Some(card)), Some((first, false)));
+        sequence.down(Some(page));
+        assert_eq!(release(&mut sequence, Some(page)), Some((next, false)));
+        sequence.down(Some(card));
+        sequence.cancel_drag(None, (4, 4));
+        assert_eq!(release(&mut sequence, Some(card)), None);
+        sequence.down(Some(card));
+        assert_eq!(release(&mut sequence, Some(page)), None);
+        sequence.down(Some(card));
+        assert_eq!(release(&mut sequence, Some(card)), Some((first, false)));
+        let other = click_at(PanelTarget::Outfit(8), page.down_at);
+        sequence.down(Some(other));
+        assert_eq!(
+            release(&mut sequence, Some(other)),
+            Some((other.target, false))
+        );
+    }
+
+    #[test]
+    fn exact_card_pair_applies_on_second_release_but_interrupted_pair_does_not() {
+        let at = Instant::now();
+        for target in [
+            PanelTarget::Outfit(9),
+            PanelTarget::PlayerOutfit(9),
+            PanelTarget::Model(PanelAction::SelectPhoto(29)),
+        ] {
+            let card = click_at(target, at);
+            let second = click_at(target, at + Duration::from_millis(110));
+            let mut sequence = ClickSequence::new();
+            sequence.down(Some(card));
+            assert_eq!(release(&mut sequence, Some(card)), Some((target, false)));
+            sequence.down(Some(second));
+            assert_eq!(release(&mut sequence, Some(second)), Some((target, true)));
+            sequence.down(Some(card));
+            assert_eq!(release(&mut sequence, Some(card)), Some((target, false)));
+            sequence = ClickSequence::new(); // scroll, close/reopen, or focus loss
+            sequence.down(Some(second));
+            assert_eq!(release(&mut sequence, Some(second)), Some((target, false)));
+        }
+    }
+
+    #[test]
+    fn explicit_buttons_run_once_and_drag_or_disabled_release_runs_nothing() {
+        let at = Instant::now();
+        let save = PanelTarget::WardrobeAction(
+            PanelAction::SavePlayerOutfit,
+            Some(settings::USER_PRESET_START),
+        );
+        let first = click_at(save, at);
+        let second = click_at(save, at + Duration::from_millis(100));
+        let mut sequence = ClickSequence::new();
+        sequence.down(Some(first));
+        assert_eq!(release(&mut sequence, Some(first)), Some((save, false)));
+        sequence.down(Some(second));
+        assert_eq!(release(&mut sequence, Some(second)), None);
+        sequence.down(Some(first));
+        assert_eq!(release(&mut sequence, None), None);
+        sequence.down(Some(first));
+        assert_eq!(
+            release(
+                &mut sequence,
+                Some(PanelClick {
+                    x: first.x + 8,
+                    ..first
+                })
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn wheel_accumulates_small_steps_and_clamps_both_page_limits() {
+        assert_eq!(wheel_steps(0, -40), (0, -40));
+        assert_eq!(wheel_steps(-40, -80), (1, 0));
+        assert_eq!(wheel_steps(10, 250), (-2, 20));
+        assert_eq!(apply_page_delta(0, PROTAGONIST_PAGES, -1), 0);
+        assert_eq!(apply_page_delta(3, PROTAGONIST_PAGES, 3), 3);
+        assert_eq!(apply_page_delta(2, PROTAGONIST_PAGES, -1), 1);
+    }
+
+    #[test]
+    fn action_records_the_exact_slot_even_if_selection_changes() {
+        let original = selected_slot();
+        let actual = settings::USER_PRESET_START + 3;
+        assert!(request_action(PanelAction::SavePlayerOutfit, Some(actual)));
+        SELECTED_SLOT.store((original + 1) as isize, Relaxed);
+        assert!(!request_action(PanelAction::Apply, Some(0)));
+        assert_eq!(take_action(), Some((PanelAction::SavePlayerOutfit, actual)));
+        SELECTED_SLOT.store(original as isize, Relaxed);
     }
 }

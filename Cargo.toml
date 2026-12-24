@@ -1,8 +1,8 @@
 [package]
 name = "protagonist-swap"
-version = "0.1.3"
+version = "0.1.42"
 edition = "2021"
-description = "MandyLove++ 0.1.3: character, wardrobe, and model preset mod for GTA VI 1.0.2.1"
+description = "Mandy's Character Studio: character, wardrobe, and saved-appearance manager for GTA VI 1.0.2.1"
 authors = ["Alter (@ALter-114514)"]
 repository = "https://github.com/ALter-114514/MandyLovePlusPlus"
 license = "GPL-3.0-or-later"
@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Kernel",

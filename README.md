@@ -1,13 +1,16 @@
-# MandyLove++ 0.1.3
+# Mandy's Character Studio
 
-**An in-game character, wardrobe-preset, and custom-model manager for the Xbox build of GTA VI 1.0.2.1, hosted through VISE-compatible runtimes such as VODKA.**
+*Formerly MandyLove++ (repository and runtime filenames remain unchanged for compatibility).*
 
-**Author and maintainer:** [Alter (@ALter-114514)](https://github.com/ALter-114514)  
-**Origin:** Based on the [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) by Sweet-Victory  
-**Repository:** https://github.com/ALter-114514/MandyLovePlusPlus
+**Local source snapshot: 0.1.42 · Latest published GitHub release: v0.1.3**
 
-> **Modification statement**  
-> MandyLove++ is a heavily modified derivative of the Protagonist Swap Mod. The MandyLove++ version published in this repository—and all subsequent updates here—is modified, assembled, and maintained by **Alter (@ALter-114514)**.
+An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI Xbox build 1.0.2.1**, running through a **VISE-compatible host such as VODKA**.
+
+[Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) · [Issues and bug reports](https://github.com/ALter-114514/MandyLovePlusPlus/issues) · [Source](https://github.com/ALter-114514/MandyLovePlusPlus)
+
+> **Release status:** This working source tree is at **0.1.42**, but the newest published GitHub release is still **v0.1.3**. The v0.1.3 ZIP does not include the newer 0.1.42 changes described below. Check the release tag before installing.
+
+> **Language:** Documentation and the in-game panel are available in English and Simplified Chinese. Click the language control in the panel's left sidebar to switch; the choice is saved.
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or-later-blue.svg)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#requirements)
@@ -17,16 +20,36 @@
 
 ## English
 
+### At a glance
+
+| | |
+|---|---|
+| **Game build** | GTA VI Xbox build **1.0.2.1** only |
+| **Runtime** | VODKA with VISE Luau and native-menu bridge |
+| **Panel** | Press `=`; English / Simplified Chinese |
+| **Source version** | 0.1.42 in this working tree |
+| **Published release** | v0.1.3; older than this source snapshot |
+
 ### Features
 
 - **Selectable protagonist models:** Mandy, original Lucia, Vicki, and Bailey.
-- **Six custom-model slots:** scan and save an eligible female character already present in the game world, then reuse that saved appearance without keeping the source NPC nearby.
-- **Wardrobe presets:** a curated catalogue of 300 complete female outfits, including casual, party, punk, luxury, and swimwear styles.
-- **Original Lucia clothing compatibility:** original Lucia wardrobe items, hairstyles, makeup, and accessories are composed over the selected character model.
+- **30 custom-model slots:** scan and save an eligible female character already present in the game world. Existing saved slots are kept.
+- **Wardrobe presets:** a catalogue of 300 complete outfit records, with casual, party, punk, luxury, and swimwear styles.
+- **Original Lucia wardrobe support:** clothing, hairstyles, makeup, and accessories can be applied to replacement models; compatibility varies by item and model.
+- **Original-outfit priority:** every world/save load starts with the game's original clothing. A panel preset appears only after an explicit Apply, and live model switches preserve the current session's original garments.
 - **Live model switching:** switch models and outfits from an on-screen panel without restarting the game.
-- **Persistent settings:** model locks, custom slots, default outfits, and wardrobe presets are stored as stable hashes rather than process addresses.
+- **Bidirectional clothing toggle:** the **切换衣服** button swaps between the selected model's native clothes and the player's currently worn clothes without changing the saved player outfit or the model's hair, make-up, and accessories.
+- **Persistent settings:** model locks, custom slots, fallback outfits, and wardrobe presets are stored as stable hashes rather than process addresses.
 - **Hotkey:** press `=` to open or close the panel. VODKA's `F9` performance overlay and `F10` settings menu remain untouched.
-- **Input isolation:** while the panel is open, mouse movement, camera look, attacks, and movement inputs are prevented from reaching the game.
+- **Panel input isolation:** the mod blocks game input while the panel is open; behavior depends on the host runtime and should be reported if it fails.
+- **No backpack/carried-item logic:** MandyLove++ does not track, preserve, re-attach, or compose game-owned backpack, strap, parachute, or mission-prop layers; those remain entirely under the original game logic.
+
+### Known compatibility limits
+
+- English outfit descriptions are translated where known; character names and some source labels remain unchanged.
+- Cross-model original hair, nails, cosmetics, accessories, and some clothing records are not guaranteed to work identically on every model. The game build and selected model affect results.
+- The target is the Xbox game build running on Windows through VODKA/VISE; this is not an install for an Xbox console or a general-purpose PC build. Online use is untested.
+- The current public v0.1.3 release is older than the 0.1.42 source snapshot. Do not assume the latest release ZIP contains the features listed for 0.1.42.
 
 ### Requirements
 
@@ -48,23 +71,19 @@ No game files are included. You must own and install a legitimate copy of the ga
 
 ### Install from a GitHub release
 
-Download the latest ZIP from [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases), extract it, and close the game and VODKA.
+The latest published release is **v0.1.3**, which is older than the 0.1.42 source snapshot described here. Download the [release ZIP](https://github.com/ALter-114514/MandyLovePlusPlus/releases) only if you want that published build. To use newer source changes, build from source below or wait for a matching release package.
 
-From PowerShell in the extracted folder:
+After extracting the package, close the game and VODKA, then double-click `install\Install-Mandy.bat`. Choose the VODKA folder—the one containing `vodka.exe`—in the folder picker. No command-line path needs to be copied or edited.
+
+The installer refuses to overwrite files while VODKA or the game is active, backs up existing runtime files under `Vodka\mod-backups\`, verifies the copied DLL, and preserves configuration and saves.
+
+For command-line or automated installs, the PowerShell entry point remains available:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install\install-vodka.ps1 -VodkaPath "C:\Games\Vodka"
 ```
 
 Replace `C:\Games\Vodka` with the folder containing `vodka.exe`.
-
-The installer:
-
-1. Refuses to run while `vodka.exe` or `vodka-launcher.exe` is active.
-2. Backs up an existing MandyLove++ installation under `Vodka\mod-backups\`.
-3. Copies `mandy-love.dll` and the optional PDB to `Vodka\mods\`.
-4. Copies `mandy_live_preview.luau` to `Vodka\scripts\`.
-5. Preserves existing configuration and save files.
 
 Manual VODKA installation:
 
@@ -130,10 +149,11 @@ The repository's checked-in script is already validated before release. If you e
 2. Press `=` to open the MandyLove++ panel.
 3. Open the **Models** tab to select Mandy, original Lucia, Vicki, Bailey, or a saved custom slot.
    - Single-click selects a card.
-   - Double-click applies the selected model or outfit.
-4. Open the **Wardrobe** tab to browse the complete outfit presets.
-   - Double-click an outfit to apply it.
-   - Use the panel's default-outfit controls to save the current appearance and restore it later.
+   - Double-click the card or click **应用所选模型** (Apply selected model).
+4. Open **Wardrobe** to browse complete outfit presets. Use the wheel or page buttons in Wardrobe and Models.
+   - Single-click selects; double-click the same card or click **穿戴所选** to apply. Navigation never applies a card.
+   - **切换衣服** swaps between the current model's own clothes and the player's original game outfit in the current session. If a panel preset is showing, it restores the captured original outfit first.
+   - **我的套装** opens nine separate player outfit slots. Select a slot and click **保存当前穿搭**; saving does not change the equipped outfit. Saving to a filled slot replaces only that slot.
 5. To record a custom model:
    - Choose an empty custom slot.
    - Scan nearby eligible female characters.
@@ -147,7 +167,7 @@ The repository's checked-in script is already validated before release. If you e
 The mod creates `protagonist-swap.ini` and `protagonist-swap.log` in the mod directory.
 
 - `protagonist-swap.ini` stores persistent model, preset, and default-outfit settings.
-- `mandy-npcs.ini` stores the six custom-model slots.
+- `mandy-npcs.ini` stores up to 30 custom-model slots.
 - `protagonist-swap.log` records diagnostics and failed retries.
 - Existing save files are not modified or replaced by this repository.
 
@@ -183,15 +203,16 @@ Manual uninstall:
 
 - **Panel does not open:** confirm `mandy_live_preview.luau` is in `Vodka\scripts`, VISE Luau is enabled, and the log reports a successful script bridge.
 - **A model or outfit does not appear immediately:** wait a few seconds for streaming resources. The mod automatically retries pending model and original-outfit requests.
+- **A hairstyle, nail style, accessory, or original outfit does not apply:** compatibility can vary by model and item. Reproduce it once, then attach `protagonist-swap.log` to an issue rather than assuming every record is supported.
 - **A custom model is missing a body:** keep the game's original model archive installed and capture the slot again with a fully loaded NPC.
 - **The game crashes or models flicker:** remove other mods that modify protagonist models or outfit records, then retry with a clean VODKA configuration.
-- **Collecting a log:** close the game after reproducing the issue and provide `protagonist-swap.log` plus `vise.log`.
+- **Collecting a log:** close the game after reproducing the issue and provide `protagonist-swap.log` plus `vise.log`. Include the game build, VODKA/VISE version, selected model, and the exact action that failed.
 
 ### Origin, authorship, and subsequent modifications
 
 - **Project author and maintainer:** Alter ([@ALter-114514](https://github.com/ALter-114514)).
 - **Base project:** [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) by Sweet-Victory.
-- **MandyLove++ changes:** the character panel, Mandy-focused model flow, six custom slots, wardrobe-preset catalogue, bilingual documentation, and subsequent maintenance in this repository were created or updated by Alter.
+- **MandyLove++ changes:** the character panel, Mandy-focused model flow, custom slots, wardrobe-preset catalogue, bilingual documentation, and subsequent maintenance in this repository were created or updated by Alter.
 - **Future updates:** changes published in this repository are maintained by Alter unless a release note explicitly states otherwise.
 - **Not affiliated with Rockstar Games, Take-Two Interactive, VISE, VODKA, LARP, or the upstream authors.**
 
@@ -214,25 +235,48 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ## 中文
 
-**MandyLove++ 0.1.3 是一个面向 GTA VI Xbox 1.0.2.1 版本、运行于 VODKA 等 VISE 兼容运行时的游戏内角色、衣柜预设与自定义模型管理 Mod。**
+**本地源码快照：0.1.42 · GitHub 最新公开 Release：v0.1.3**
 
-**项目作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514)  
-**项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改  
-**仓库地址：** https://github.com/ALter-114514/MandyLovePlusPlus
+MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
 
-> **来源与后续修改说明**  
-> MandyLove++ 是在 Protagonist Swap Mod 基础上进行大量修改的衍生项目。本仓库发布的 MandyLove++ 版本及后续更新均由 **Alter（@ALter-114514）** 修改、整合与维护。
+[发布包](https://github.com/ALter-114514/MandyLovePlusPlus/releases) · [问题反馈](https://github.com/ALter-114514/MandyLovePlusPlus/issues) · [源码仓库](https://github.com/ALter-114514/MandyLovePlusPlus)
+
+**作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514) · **项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改
+
+> **发布状态：** 本地工作源码为 **0.1.42**，但 GitHub 最新公开 Release 仍是 **v0.1.3**。v0.1.3 的 ZIP 不包含下文所述的 0.1.42 新改动；下载前请核对版本号。
+
+> **语言：** 文档与游戏内面板均支持英文和简体中文。点击面板左侧的语言按钮即可切换，选择会保存。
+
+### 功能概览
+
+| | |
+|---|---|
+| **游戏版本** | 仅 GTA VI Xbox 版 **1.0.2.1** |
+| **运行时** | VODKA + VISE Luau 与原生菜单桥接 |
+| **面板** | 按 `=` 打开；支持英文 / 简体中文 |
+| **本地源码** | 0.1.42 |
+| **公开发布版** | v0.1.3，早于当前源码 |
 
 ### 功能
 
 - **可选主角模型：** Mandy、原版露西亚、Vicki、Bailey。
-- **六个自定义模型槽：** 扫描并保存游戏世界中原有的女性角色，之后即使原 NPC 不在附近，也可以从已保存数据重新加载。
-- **衣柜预设：** 内置 300 套女性完整服装，包含休闲、派对、朋克、豪华和泳装等风格。
-- **原版露西亚衣服兼容：** 原版露西亚的衣服、发型、妆容与饰品可以合成到当前选择的角色模型上。
+- **30 个自定义模型槽：** 扫描并保存游戏世界中原有的女性角色，保留原来已保存的槽位。
+- **服装预设：** 300 条完整套装记录，包含休闲、派对、朋克、豪华和泳装等风格。
+- **原版露西亚衣柜支持：** 可将原版服装、发型、妆容和饰品应用到替换模型；兼容性会因服装记录和模型不同而变化。
+- **原版服装优先：** 每次进入世界或读档都以游戏当前原版服装为准；面板预设只有主动点击应用后才显示，实时切换模型时会保留当前会话的原版服装。
 - **实时切换：** 通过游戏内面板切换模型和服装，无需重启游戏。
-- **持久化设置：** 模型选择、自定义槽、默认服装和衣柜预设使用稳定哈希保存，不保存进程地址。
+- **双向切换衣服：** “切换衣服”按钮会在当前模型自带衣服与玩家当前衣服之间互换，不覆盖玩家已保存的服装，也不改动模型的发型、妆容与饰品。
+- **持久化设置：** 模型选择、自定义槽、备用服装和衣柜预设使用稳定哈希保存，不保存进程地址。
 - **面板按键：** 按 `=` 打开或关闭面板。VODKA 的 `F9` 帧率显示和 `F10` 设置菜单不受影响。
-- **输入隔离：** 面板打开期间，鼠标移动、镜头、攻击和移动输入不会触发游戏人物动作。
+- **面板输入隔离：** 面板打开时 Mod 会阻止游戏输入；效果取决于运行时，如失效请反馈。
+- **不处理背包/携带物：** MandyLove++ 不跟踪、不保存、不重新附加也不合成游戏自带的背包、背带、降落伞或任务道具外观层，这些内容完全交回游戏原逻辑处理。
+
+### 已知兼容性限制
+
+- 英文界面会翻译已知服装描述；角色名和部分来源标签保留原名。
+- 跨模型的原版发型、指甲、妆容、饰品和部分服装记录不保证在所有模型上表现一致，效果取决于游戏版本与当前模型。
+- 本项目是在 Windows 上通过 VODKA/VISE 运行的 Xbox 游戏版本；不是安装到 Xbox 主机的 Mod，也不是通用 PC 版。线上模式未经测试。
+- 当前公开版 v0.1.3 早于 0.1.42 源码快照；不能假设最新 Release ZIP 已包含 0.1.42 的功能。
 
 ### 环境要求
 
@@ -254,23 +298,19 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ### 使用 GitHub Release 安装
 
-从 [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) 下载最新 ZIP，解压后完全关闭游戏和 VODKA。
+目前最新公开发布版是 **v0.1.3**，早于此文描述的 0.1.42 源码。只有需要该公开旧版时，才从 [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) 下载 ZIP。要使用较新的源码改动，请按下文从源码构建，或等待发布对应的新版本包。
 
-在解压目录打开 PowerShell：
+解压安装包后，先完全关闭游戏与 VODKA，再双击 `install\Install-Mandy.bat`。在弹出的目录选择器中选取包含 `vodka.exe` 的 VODKA 文件夹；不必复制或手动输入路径。
+
+安装器会在 VODKA 或游戏仍运行时拒绝覆盖；将旧运行文件备份到 `Vodka\mod-backups\`；复制文件并验证 DLL；保留已有配置与存档。
+
+命令行或自动化安装仍可使用原 PowerShell 入口：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install\install-vodka.ps1 -VodkaPath "C:\Games\Vodka"
 ```
 
 请将 `C:\Games\Vodka` 替换为实际包含 `vodka.exe` 的目录。
-
-安装脚本会：
-
-1. 检测 `vodka.exe` 或 `vodka-launcher.exe`；运行中时拒绝覆盖。
-2. 将旧版 MandyLove++ 文件备份到 `Vodka\mod-backups\`。
-3. 将 `mandy-love.dll` 与可选 PDB 复制到 `Vodka\mods\`。
-4. 将 `mandy_live_preview.luau` 复制到 `Vodka\scripts\`。
-5. 保留已有配置和存档。
 
 手动安装到 VODKA：
 
@@ -336,10 +376,11 @@ target\release\protagonist_swap.pdb
 2. 按 `=` 打开 MandyLove++ 面板。
 3. 在**模型**页选择 Mandy、原版露西亚、Vicki、Bailey 或已保存的自定义槽。
    - 单击为选中。
-   - 双击应用所选的模型或服装。
-4. 在**衣柜**页浏览整套服装预设。
-   - 双击服装即可应用。
-   - 可使用默认服装相关按钮保存当前外观，并在之后恢复。
+   - 双击模型卡片，或点击 **应用所选模型**。
+4. 在**整套服装**页浏览预设；服装页与人物模型页都可用滚轮或按钮翻页。
+   - 单击选中，双击同一卡片或点击「穿戴所选」才应用；翻页不会应用服装。
+   - 「切换衣服」在模型自带衣服和玩家当前会话的原版穿搭之间互换。身上是面板预设时，优先切回之前保留的原版穿搭。
+   - 「我的套装」有 9 个独立槽位。选槽后点「保存当前穿搭」不会改变身上的衣服；保存到已有套装的槽位只覆盖该槽。
 5. 保存自定义模型：
    - 选择一个空的自定义槽。
    - 扫描附近符合条件的女性角色。
@@ -353,7 +394,7 @@ target\release\protagonist_swap.pdb
 Mod 会在 Mod 目录生成 `protagonist-swap.ini` 与 `protagonist-swap.log`：
 
 - `protagonist-swap.ini`：保存模型、预设和默认服装等持久设置。
-- `mandy-npcs.ini`：保存六个自定义模型槽。
+- `mandy-npcs.ini`：保存最多 30 个自定义模型槽。
 - `protagonist-swap.log`：记录运行与失败重试信息。
 - 本仓库不会替换或修改你的游戏存档。
 
@@ -388,15 +429,16 @@ powershell -ExecutionPolicy Bypass -File .\install\uninstall-vodka.ps1 -VodkaPat
 
 - **面板打不开：** 确认 `mandy_live_preview.luau` 位于 `Vodka\scripts`，VISE Luau 已启用，并检查日志中的脚本桥接结果。
 - **模型或服装没有立刻显示：** 等待数秒让流式资源加载。Mod 会自动重试模型和原版服装请求。
+- **发型、指甲、饰品或原版套装未应用：** 兼容性会因模型和资源记录而异。复现后附上 `protagonist-swap.log` 提交反馈，不要默认所有记录都受支持。
 - **自定义模型没有身体：** 确认游戏原版模型档案完整，并在 NPC 完整显示时重新保存槽位。
 - **闪退或模型闪烁：** 先移除其他修改主角模型或服装记录的 Mod，再使用干净的 VODKA 配置测试。
-- **反馈日志：** 复现问题后关闭游戏，并提供 `protagonist-swap.log` 与 `vise.log`。
+- **反馈日志：** 复现后关闭游戏，提供 `protagonist-swap.log`、`vise.log`、游戏版本、VODKA/VISE 版本、所选模型和失败操作步骤。
 
 ### 来源、作者与后续修改
 
 - **项目作者与维护者：** Alter（[@ALter-114514](https://github.com/ALter-114514)）。
 - **基础项目：** Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod)。
-- **MandyLove++ 后续修改：** 角色面板、Mandy 模型流程、六个自定义槽、300 套衣柜预设、双语文档以及本仓库后续维护由 Alter 完成。
+- **MandyLove++ 后续修改：** 角色面板、Mandy 模型流程、自定义槽、300 套衣柜预设、双语文档以及本仓库后续维护由 Alter 完成。
 - **后续更新：** 除非 Release 说明另有声明，本仓库后续更新均由 Alter 维护。
 - **与 Rockstar Games、Take-Two Interactive、VISE、VODKA、LARP 及各上游作者无隶属关系。**
 

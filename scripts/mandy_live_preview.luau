@@ -33,7 +33,7 @@ local last_seq = 0
 local active_key: string? = nil
 local pending_player_switch: {
     model: string,
-    ped: string,
+    ped: string?,
     old_ped: string?,
     elapsed_ms: number,
     announced_wait: boolean,
@@ -261,7 +261,9 @@ end
 local function clear_preview(reason: string?)
     if pending_player_switch ~= nil then
         restore_pending_old_ped()
-        cast:delete(pending_player_switch.ped)
+        if pending_player_switch.ped ~= nil then
+            cast:delete(pending_player_switch.ped)
+        end
         pending_player_switch = nil
     end
     cast:cleanup("delete")
@@ -276,12 +278,21 @@ local function finish_player_switch(): boolean
     if pending == nil then
         return false
     end
+    local ped = pending.ped
+    if ped == nil then
+        if pending.elapsed_ms >= 9000.0 then
+            log("live model switch timed out waiting for ped spawn (" .. pending.model .. ")")
+            restore_pending_old_ped()
+            pending_player_switch = nil
+        end
+        return false
+    end
 
     local ok_ready, ready = pcall(
         vise.native.call,
         "PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH",
         "h->b",
-        pending.ped
+        ped
     )
     if not ok_ready or ready ~= true then
         if pending.elapsed_ms >= 6000.0 then
@@ -313,7 +324,7 @@ local function finish_player_switch(): boolean
         "PLAYER::_CHANGE_PLAYER_TO_PED",
         "i32,h,b,b,b->b",
         0,
-        pending.ped,
+        ped,
         false,
         false,
         false
@@ -334,7 +345,7 @@ local function finish_player_switch(): boolean
     end
 
     -- The spawned ped is now the local player. Never let the preview director delete it.
-    cast:untrack(pending.ped)
+    cast:untrack(ped)
     -- Path A transfers control to the new ped but leaves the previous player ped in the world.
     -- Delete that detached old ped immediately so model switching never creates a duplicate NPC.
     if pending.old_ped ~= nil and pending.old_ped ~= pending.ped then
@@ -367,6 +378,18 @@ local function swap_player_to_model(model: string)
     local old_ped: string? = if ok_old and valid_handle(old_player_ped)
         then old_player_ped
         else nil
+
+    -- Register ownership before hiding the current player or asking the director to spawn. The
+    -- spawn callback is asynchronous; cancellation/model reselection must already know which ped
+    -- to restore, and late callbacks must not take ownership from a newer request.
+    local pending = {
+        model = model,
+        ped = nil,
+        old_ped = old_ped,
+        elapsed_ms = 0.0,
+        announced_wait = false,
+    }
+    pending_player_switch = pending
     if old_ped ~= nil then
         -- Hide the old player before the target ped is spawned so the switch never shows two
         -- characters side by side. A failed/cancelled switch restores visibility.
@@ -389,20 +412,25 @@ local function swap_player_to_model(model: string)
         tag = "mandy-live-player-model",
         behavior = "none",
     }, function(ped: string?, err: string?)
-        if ped == nil then
-            log("live model ped spawn failed: " .. tostring(err or "unknown error"))
-            if old_ped ~= nil and entity_exists(old_ped) then
-                pcall(vise.native.call, "ENTITY::SET_ENTITY_VISIBLE", "h,b->", old_ped, true)
+        if pending_player_switch ~= pending then
+            -- This request was cancelled or superseded. It may still finish after its owner was
+            -- cleared; never let its late result become the player or leak a tracked ped.
+            if ped ~= nil then
+                cast:delete(ped)
             end
             return
         end
-        pending_player_switch = {
-            model = model,
-            ped = ped,
-            old_ped = old_ped,
-            elapsed_ms = 0.0,
-            announced_wait = false,
-        }
+        if ped == nil then
+            log("live model ped spawn failed: " .. tostring(err or "unknown error"))
+            restore_pending_old_ped()
+            pending_player_switch = nil
+            return
+        end
+        pending.ped = ped
+        -- Spawning and the game's protagonist-switch readiness are separate asynchronous
+        -- phases. Start the readiness timeout only after the new ped exists; otherwise a slow
+        -- spawn can consume the entire readiness window before we even ask the game.
+        pending.elapsed_ms = 0.0
         log("spawned live model ped " .. model .. " at " .. tostring(ped))
     end)
 
@@ -523,6 +551,7 @@ local function handle_command(raw: string)
             local look = tonumber(string.match(raw, '"look"%s*:%s*(%d+)') or "")
             local collection = tonumber(string.match(raw, '"collection"%s*:%s*(%d+)') or "")
             local component_pack = collection ~= nil and collection > 0
+
             if not component_pack then
                 local state = retained_models[model]
                 local had_reference = state ~= nil
@@ -542,6 +571,7 @@ local function handle_command(raw: string)
                     forget_outfits(model)
                     state = nil
                 end
+
                 local pending_retry = ok_loaded
                     and not model_loaded
                     and state ~= nil
@@ -554,7 +584,6 @@ local function handle_command(raw: string)
                         1
                     else
                         state.attempts + 1
-                    end
                     -- Acquire our own reference even when an NPC already made the model resident;
                     -- otherwise moving away from that NPC can still evict a "cached" model.
                     if had_reference then
@@ -582,10 +611,11 @@ local function handle_command(raw: string)
                                 or "retained dynamic model ") .. model
                         )
                     end
-                elseif model_loaded and not state.loaded_seen then
+                elseif model_loaded and state ~= nil and not state.loaded_seen then
                     state.loaded_seen = true
                 end
             end
+
             if command.item_id == "load_outfit" then
                 local outfit_key = model .. ":" .. tostring(look or -1)
                 local last_attempt = requested_outfits[outfit_key]

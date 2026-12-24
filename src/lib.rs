@@ -13,6 +13,7 @@
 
 #![allow(non_snake_case, static_mut_refs, clippy::missing_safety_doc)]
 
+mod bridge;
 mod catalog;
 mod clothing;
 #[allow(dead_code)]
@@ -49,7 +50,7 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId,
 };
 
-const VERSION: &str = "MandyLove++ 0.1.3 (alpha 3.06.36)";
+const VERSION: &str = "Mandy's Character Studio 0.1.42 (alpha 3.06.81)";
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;
@@ -178,20 +179,24 @@ fn module_path(module: HMODULE) -> PathBuf {
     PathBuf::from(String::from_utf16_lossy(&buf[..n.min(buf.len())]))
 }
 
-/// One line at a time: the game's thread and the menu's both write.
-static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// One open handle, one line at a time: the game thread and the overlay thread both write.
+/// Reopening this file for every diagnostic was expensive during the 16 ms outfit retry loops.
+static LOG_FILE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
 pub(crate) fn log(line: &str) {
     let Some(path) = SELF_PATH.get() else { return };
     let file = path.with_file_name("protagonist-swap.log");
-    let _held = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_none() {
+        *held = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .ok();
+    }
     let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)
-    {
+    if let Some(f) = held.as_mut() {
         let _ = writeln!(
             f,
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}  {line}",
@@ -223,6 +228,7 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         host.display(),
         GetCurrentProcessId()
     ));
+    wears::discard_previous_preview_command();
 
     // The game's image: looked for every 0.25 s for up to five minutes (the runtime maps it
     // some time after the start).
@@ -287,6 +293,9 @@ unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
         // Complete-body records are released by the game-thread session hook. The settings
         // worker must never restore them while the previous ped is still alive in the world.
         std::thread::sleep(Duration::from_secs(1));
+        // Retry a failed/closed overlay launch without spawning duplicates. `overlay::start`
+        // throttles retries, so transient window/thread creation failures can recover quietly.
+        overlay::start();
     }
 }
 /// Walks this process's memory for the start of a mapped image whose PE header is the game's.

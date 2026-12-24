@@ -10,7 +10,9 @@
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FlushInstructionCache, GetThreadContext, CONTEXT, CONTEXT_CONTROL_AMD64,
 };
@@ -237,114 +239,383 @@ pub fn hook_entry(
 #[repr(C, align(16))]
 struct AlignedContext(CONTEXT);
 
-/// Writes every patch with all other threads of the process suspended, and only when none of
-/// them stands inside the bytes being changed (else they are let go and it is tried again).
-/// Nothing is allocated while threads are suspended (one of them may hold the heap's lock).
+fn validate_patch_group(patches: &[Patch]) -> Result<(), String> {
+    for (index, patch) in patches.iter().enumerate() {
+        if patch.expected.is_empty() || patch.expected.len() != patch.new.len() {
+            return Err(format!(
+                "{}: patch has invalid expected/new lengths",
+                patch.what
+            ));
+        }
+        let end = patch
+            .at
+            .checked_add(patch.new.len())
+            .ok_or_else(|| format!("{}: patch address overflows", patch.what))?;
+        for other in &patches[..index] {
+            let other_end = other
+                .at
+                .checked_add(other.new.len())
+                .ok_or_else(|| format!("{}: patch address overflows", other.what))?;
+            if patch.at < other_end && other.at < end {
+                return Err(format!(
+                    "{}: patch overlaps another patch at {:#x}",
+                    patch.what, other.at
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes a complete patch group with all other process threads suspended, and only when every
+/// observed thread has a readable context outside the bytes being changed. Any incomplete
+/// snapshot or failed suspend/context read aborts the attempt; it is never treated as an empty or
+/// safe thread set. No error string or temporary allocation is created while threads are stopped.
 pub fn write_live(patches: &[Patch]) -> Result<(), String> {
+    validate_patch_group(patches)?;
+    if patches.is_empty() {
+        return Ok(());
+    }
+
+    // All scratch storage is allocated before any game thread is suspended.
+    let mut observed: Vec<Vec<u8>> = patches
+        .iter()
+        .map(|patch| vec![0; patch.expected.len()])
+        .collect();
+    let mut last_failure = "thread snapshot was incomplete".to_string();
     for attempt in 0..50 {
-        let threads = other_threads();
+        let threads = match other_threads() {
+            Ok(threads) => threads,
+            Err(reason) => {
+                last_failure = reason;
+                std::thread::sleep(std::time::Duration::from_millis(5 + attempt));
+                continue;
+            }
+        };
         let mut suspended: Vec<HANDLE> = Vec::with_capacity(threads.len());
-        let mut inside = false;
+        let mut freeze_failure = None;
         for &h in &threads {
             // SAFETY: a handle of a thread of ours opened with the right to suspend it.
-            if unsafe { SuspendThread(h) } != u32::MAX {
-                suspended.push(h);
+            if unsafe { SuspendThread(h) } == u32::MAX {
+                freeze_failure = Some(FreezeFailure::Suspend);
+                break;
             }
+            suspended.push(h);
         }
-        for &h in &suspended {
-            let mut ctx: AlignedContext = unsafe { std::mem::zeroed() };
-            ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
-            // SAFETY: a suspended thread and a context of ours, aligned.
-            if unsafe { GetThreadContext(h, &mut ctx.0) } != 0 {
+        if freeze_failure.is_none() {
+            for &h in &suspended {
+                let mut ctx: AlignedContext = unsafe { std::mem::zeroed() };
+                ctx.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+                // SAFETY: a suspended thread and a context of ours, aligned.
+                if unsafe { GetThreadContext(h, &mut ctx.0) } == 0 {
+                    freeze_failure = Some(FreezeFailure::Context);
+                    break;
+                }
                 let rip = ctx.0.Rip as usize;
-                if patches
-                    .iter()
-                    .any(|p| rip > p.at && rip < p.at + p.new.len())
-                {
-                    inside = true;
+                if patches.iter().any(|patch| {
+                    let end = patch.at + patch.new.len();
+                    rip >= patch.at && rip < end
+                }) {
+                    freeze_failure = Some(FreezeFailure::ThreadInPatch);
                     break;
                 }
             }
         }
-        let mut result = Ok(());
-        if !inside {
-            for p in patches {
-                // SAFETY: the game's mapped code; all other threads are suspended.
-                if let Err(e) = unsafe { write_code(p) } {
-                    result = Err(e);
+
+        let mut write_failure = None;
+        if freeze_failure.is_none() {
+            // Verify the whole patch group before writing any part of it.
+            for (index, (patch, bytes)) in patches.iter().zip(&mut observed).enumerate() {
+                if !crate::mem::bytes(patch.at, bytes) || bytes != &patch.expected {
+                    write_failure = Some((patch.what, WriteFailure::ExpectedChanged, index));
                     break;
                 }
             }
         }
+
+        if freeze_failure.is_none() && write_failure.is_none() {
+            for (index, patch) in patches.iter().enumerate() {
+                // SAFETY: the mapped game code; all other threads are suspended. This routine
+                // uses only stack scratch and returns a small error code while the game is frozen.
+                if let Err(reason) = unsafe { write_code(patch) } {
+                    let mut rollback_ok = true;
+                    for prior in (0..index).rev() {
+                        rollback_ok &= unsafe { rollback_code(&patches[prior]) };
+                    }
+                    let retry_protection = match reason {
+                        WriteFailure::Rollback { original_protect } => Some(original_protect),
+                        _ => None,
+                    };
+                    if let Some(original_protect) = retry_protection {
+                        rollback_ok &=
+                            unsafe { rollback_code_with_protection(patch, Some(original_protect)) };
+                    }
+                    write_failure = Some((
+                        patch.what,
+                        if !rollback_ok {
+                            WriteFailure::RollbackFailed
+                        } else if retry_protection.is_some() {
+                            WriteFailure::RecoveredRollback
+                        } else {
+                            reason
+                        },
+                        index,
+                    ));
+                    break;
+                }
+            }
+        }
+
+        let mut resume_failed = false;
         for &h in &suspended {
             // SAFETY: as above.
-            unsafe { ResumeThread(h) };
+            if unsafe { ResumeThread(h) } == u32::MAX {
+                resume_failed = true;
+            }
         }
         for h in threads {
             // SAFETY: our handle.
             unsafe { CloseHandle(h) };
         }
-        if !inside {
-            return result;
+
+        if resume_failed {
+            return Err(
+                "a suspended game thread could not be resumed; hook installation aborted".into(),
+            );
         }
+        if let Some((what, reason, index)) = write_failure {
+            return Err(format!(
+                "{what}: patch {index} failed ({})",
+                reason.message()
+            ));
+        }
+        if freeze_failure.is_none() {
+            return Ok(());
+        }
+        last_failure = freeze_failure.unwrap().message().to_string();
         std::thread::sleep(std::time::Duration::from_millis(5 + attempt));
     }
-    Err("a game thread stood inside the code to be changed every time".into())
+    Err(format!(
+        "could not safely freeze all game threads for hook installation: {last_failure}"
+    ))
 }
 
-/// Writes one patch if the bytes are still the expected ones. No allocation.
-unsafe fn write_code(p: &Patch) -> Result<(), String> {
-    let here = unsafe { std::slice::from_raw_parts(p.at as *const u8, p.expected.len()) };
-    if here != p.expected.as_slice() {
-        return Err(format!(
-            "{}: the bytes at {:#x} changed before they were written",
-            p.what, p.at
-        ));
+#[derive(Clone, Copy)]
+enum FreezeFailure {
+    Suspend,
+    Context,
+    ThreadInPatch,
+}
+
+impl FreezeFailure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Suspend => "a process thread could not be suspended",
+            Self::Context => "a suspended thread context could not be read",
+            Self::ThreadInPatch => "a thread instruction pointer overlapped a patch",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WriteFailure {
+    ExpectedChanged,
+    Protect,
+    RestoreProtection,
+    InstructionCache,
+    Rollback { original_protect: u32 },
+    RecoveredRollback,
+    RollbackFailed,
+}
+
+impl WriteFailure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::ExpectedChanged => "the target bytes changed before the patch",
+            Self::Protect => "VirtualProtect could not make the target writable",
+            Self::RestoreProtection => "VirtualProtect could not restore the target protection",
+            Self::InstructionCache => "FlushInstructionCache failed",
+            Self::Rollback { .. } => "patch failed and rollback was incomplete",
+            Self::RecoveredRollback => {
+                "patch failed; a retry restored its original bytes and protection"
+            }
+            Self::RollbackFailed => "patch failed and rollback remained incomplete",
+        }
+    }
+}
+
+/// Writes one prevalidated patch without allocating. It restores the original bytes itself if
+/// the instruction-cache flush or protection restoration fails after the copy.
+unsafe fn write_code(p: &Patch) -> Result<(), WriteFailure> {
+    // This routine is called while other game threads are suspended. Avoid heap allocation here;
+    // use a bounded stack buffer for the small, fixed-size game prologues and call sites.
+    if p.expected.len() > 64 {
+        return Err(WriteFailure::ExpectedChanged);
+    }
+    let mut expected = [0u8; 64];
+    let current = &mut expected[..p.expected.len()];
+    if !crate::mem::bytes(p.at, current) || current != p.expected.as_slice() {
+        return Err(WriteFailure::ExpectedChanged);
     }
     let mut old = 0;
     // SAFETY: the game's code range of this patch.
     if unsafe { VirtualProtect(p.at as _, p.new.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
-        return Err(format!("{}: VirtualProtect failed", p.what));
+        return Err(WriteFailure::Protect);
     }
     // SAFETY: writable now; every other thread is suspended and none is inside these bytes.
-    unsafe {
-        std::ptr::copy_nonoverlapping(p.new.as_ptr(), p.at as *mut u8, p.new.len());
-        VirtualProtect(p.at as _, p.new.len(), old, &mut old);
-        FlushInstructionCache(GetCurrentProcess(), p.at as _, p.new.len());
+    unsafe { std::ptr::copy_nonoverlapping(p.new.as_ptr(), p.at as *mut u8, p.new.len()) };
+    let flushed =
+        unsafe { FlushInstructionCache(GetCurrentProcess(), p.at as _, p.new.len()) } != 0;
+    let mut ignored = 0;
+    let restored = unsafe { VirtualProtect(p.at as _, p.new.len(), old, &mut ignored) } != 0;
+    if !flushed || !restored {
+        if unsafe { rollback_code_with_protection(p, Some(old)) } {
+            return Err(if flushed {
+                WriteFailure::RestoreProtection
+            } else {
+                WriteFailure::InstructionCache
+            });
+        }
+        return Err(WriteFailure::Rollback {
+            original_protect: old,
+        });
     }
     Ok(())
 }
 
+/// Restores the original bytes after a failed patch attempt. No formatting or heap allocation.
+unsafe fn rollback_code(p: &Patch) -> bool {
+    unsafe { rollback_code_with_protection(p, None) }
+}
+
+/// If `restore_protection` is supplied, it is the page protection captured before the original
+/// write. This matters when that write failed to restore protection: querying it again would
+/// otherwise capture PAGE_EXECUTE_READWRITE and accidentally leave the game page writable.
+unsafe fn rollback_code_with_protection(p: &Patch, restore_protection: Option<u32>) -> bool {
+    let mut old = 0;
+    if unsafe {
+        VirtualProtect(
+            p.at as _,
+            p.expected.len(),
+            PAGE_EXECUTE_READWRITE,
+            &mut old,
+        )
+    } == 0
+    {
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(p.expected.as_ptr(), p.at as *mut u8, p.expected.len())
+    };
+    let flushed =
+        unsafe { FlushInstructionCache(GetCurrentProcess(), p.at as _, p.expected.len()) } != 0;
+    let mut ignored = 0;
+    let protection = restore_protection.unwrap_or(old);
+    let restored =
+        unsafe { VirtualProtect(p.at as _, p.expected.len(), protection, &mut ignored) } != 0;
+    flushed && restored
+}
+
 /// Handles of every other thread of this process, opened to suspend and read them.
-fn other_threads() -> Vec<HANDLE> {
+fn other_threads() -> Result<Vec<HANDLE>, String> {
     let mut out = Vec::with_capacity(512);
     // SAFETY: a snapshot of the system's threads, filtered to ours.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return out;
+            return Err(format!(
+                "CreateToolhelp32Snapshot failed ({})",
+                GetLastError()
+            ));
         }
         let (pid, me) = (GetCurrentProcessId(), GetCurrentThreadId());
         let mut e: THREADENTRY32 = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut saw_current_thread = false;
         if Thread32First(snap, &mut e) != 0 {
             loop {
-                if e.th32OwnerProcessID == pid && e.th32ThreadID != me {
+                if e.th32OwnerProcessID == pid && e.th32ThreadID == me {
+                    saw_current_thread = true;
+                } else if e.th32OwnerProcessID == pid {
                     let h = OpenThread(
                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
                         0,
                         e.th32ThreadID,
                     );
-                    if !h.is_null() {
-                        out.push(h);
+                    if h.is_null() {
+                        let error = GetLastError();
+                        CloseHandle(snap);
+                        for handle in out {
+                            CloseHandle(handle);
+                        }
+                        return Err(format!(
+                            "OpenThread failed for thread {} ({error})",
+                            e.th32ThreadID
+                        ));
                     }
+                    out.push(h);
                 }
                 if Thread32Next(snap, &mut e) == 0 {
+                    let error = GetLastError();
+                    if error != ERROR_NO_MORE_FILES {
+                        CloseHandle(snap);
+                        for handle in out {
+                            CloseHandle(handle);
+                        }
+                        return Err(format!("Thread32Next failed ({error})"));
+                    }
                     break;
                 }
             }
+        } else {
+            let error = GetLastError();
+            if error != ERROR_NO_MORE_FILES {
+                CloseHandle(snap);
+                for handle in out {
+                    CloseHandle(handle);
+                }
+                return Err(format!("Thread32First failed ({error})"));
+            }
         }
         CloseHandle(snap);
+        if !saw_current_thread {
+            for handle in out {
+                CloseHandle(handle);
+            }
+            return Err("thread snapshot did not include the current process thread".into());
+        }
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_patch_group, Patch};
+
+    fn patch(at: usize, expected_len: usize, new_len: usize) -> Patch {
+        Patch {
+            at,
+            expected: vec![0x90; expected_len],
+            new: vec![0xCC; new_len],
+            what: "test patch",
+        }
+    }
+
+    #[test]
+    fn patch_group_rejects_mismatched_lengths() {
+        assert!(validate_patch_group(&[patch(0x1000, 5, 6)]).is_err());
+        assert!(validate_patch_group(&[patch(0x1000, 0, 0)]).is_err());
+    }
+
+    #[test]
+    fn patch_group_rejects_overlapping_or_overflowing_ranges() {
+        assert!(validate_patch_group(&[patch(0x1000, 5, 5), patch(0x1004, 2, 2)]).is_err());
+        assert!(validate_patch_group(&[patch(usize::MAX - 1, 4, 4)]).is_err());
+    }
+
+    #[test]
+    fn patch_group_accepts_disjoint_ranges() {
+        assert!(validate_patch_group(&[patch(0x1000, 5, 5), patch(0x1005, 2, 2)]).is_ok());
+        assert!(validate_patch_group(&[]).is_ok());
+    }
 }

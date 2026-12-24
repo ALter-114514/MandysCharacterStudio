@@ -21,9 +21,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $vodkaRoot "vodka.exe") -PathType Le
     throw "vodka.exe was not found in $vodkaRoot"
 }
 
-$running = @(Get-Process -Name vodka, vodka-launcher -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name vodka, vodka-launcher, game_scarlett_master -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
-    throw "Close VODKA before uninstalling. Running PID(s): $($running.Id -join ', ')"
+    $names = ($running | ForEach-Object { "{0} (PID {1})" -f $_.ProcessName, $_.Id }) -join ", "
+    throw "Close VODKA and the game before uninstalling. Running process(es): $names"
 }
 
 $modsDir = Join-Path $vodkaRoot "mods"

@@ -15,6 +15,9 @@ MandyLove++ is authored and maintained by **Alter (@ALter-114514)**. The project
 - Z-ROX notice in this repository: `NOTICE-Z-ROX.md`
 - Modmee Character Editor: https://github.com/Modmee/modmee-character-editor
 - Role: Z-ROX clothing/appearance tables, item classification data, and reference/port methods for cross-character clothing composition.
+- v0.42.0 (`a6400e9`): `source/src/salon.inc` informed the separate cosmetic-delta path; the editor's character page informed the active/selected indicators and explicit apply control. No Modmee DLL, UI artwork or assets are bundled.
+- `source/src/creator.inc` and `source/src/wardrobe_delivery.hpp` informed the separate preparation and confirmation flow in 0.1.40. The Rust implementation uses MandyLove++'s own wardrobe transaction and composer cache.
+- The editor's grouped navigation, compact header and saved cards informed the 0.1.41 panel layout. MandyLove++ draws its own Win32 controls and does not include Modmee's UI artwork or assets.
 - License: GPL-3.0-or-later/GPL-3.0 as stated in the applicable upstream notices.
 
 The additional attribution term in `NOTICE-Z-ROX.md` must be preserved in every copy, port, translation, adaptation, or derivative work.

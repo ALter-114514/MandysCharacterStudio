@@ -47,7 +47,7 @@ pub const GUEST_HAIR_LASHES: &[u32] = &[
 ];
 
 pub const GUEST_HAIR_ACCESSORIES: &[u32] = &[
-    0x606ab26e, 0x694687bd,
+    0x4830228b, 0x606ab26e, 0x694687bd,
 ];
 
 pub const GUEST_HAIR: &[u32] = &[

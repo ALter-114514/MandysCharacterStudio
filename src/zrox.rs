@@ -5447,6 +5447,11 @@ static APPEAR_KIND: [u8; 938] = [
     0x90, 0x00, 0x04, 0x00, 0x00, 0x20, 0x20, 0x25, 0x24, 0x04,
 ];
 
+// Two bits per APPEAR item for salon choices not included in APPEAR_KIND:
+// 0 = other; 1 = hairstyle; 2 = hair colour; 3 = nails.
+// This table follows the same sorted APPEAR hash order.
+include!("zrox_salon_kind.inc");
+
 /// Clothing the wardrobe dresses a ped in (Modmee is_wearable).
 pub fn is_wearable(component: u32) -> bool {
     WARDROBE.binary_search(&component).is_ok() || CLOTHING.binary_search(&component).is_ok()
@@ -5470,9 +5475,36 @@ fn appear_kind(component: u32) -> Option<u8> {
     (kind != 0).then_some(kind)
 }
 
+fn appear_salon_kind(component: u32) -> Option<u8> {
+    let index = APPEAR.binary_search(&component).ok()?;
+    let kind = (APPEAR_SALON_KIND[index / 4] >> ((index % 4) * 2)) & 3;
+    (kind != 0).then_some(kind)
+}
+
 /// Z-ROX makeup sub-pages 11-17 (lipstick, eye shadow, eyeliner, blush and lash makeup).
 pub fn is_makeup(component: u32) -> bool {
     appear_kind(component) == Some(1)
+}
+
+/// Z-ROX appearance sub-page 0 (hair styles), including native player styles not present in the
+/// guest-outfit catalogue.
+pub fn is_hair_style(component: u32) -> bool {
+    appear_salon_kind(component) == Some(1)
+}
+
+/// Z-ROX appearance sub-page 1 (hair colour).
+pub fn is_hair_color(component: u32) -> bool {
+    appear_salon_kind(component) == Some(2)
+}
+
+/// Z-ROX appearance sub-pages 0-1 and 18-19 (haircut, hair colour and nail salon components).
+pub fn is_salon_hair_or_nails(component: u32) -> bool {
+    matches!(appear_salon_kind(component), Some(1 | 2 | 3))
+}
+
+/// Z-ROX appearance sub-pages 18-19 (fingernails and toenails).
+pub fn is_nails(component: u32) -> bool {
+    appear_salon_kind(component) == Some(3)
 }
 
 /// Z-ROX tattoo sub-pages 20-23 (face, chest, back and stomach).
@@ -5497,12 +5529,16 @@ pub fn is_body_identity(component: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_appearance, is_body_identity, is_makeup, is_tattoo, APPEAR, APPEAR_KIND};
+    use super::{
+        is_appearance, is_body_identity, is_hair_color, is_hair_style, is_makeup, is_nails,
+        is_salon_hair_or_nails, is_tattoo, APPEAR, APPEAR_KIND, APPEAR_SALON_KIND,
+    };
 
     #[test]
     fn the_classification_tracks_the_full_appearance_table() {
         assert_eq!(APPEAR.len(), 3750);
         assert_eq!(APPEAR_KIND.len(), APPEAR.len().div_ceil(4));
+        assert_eq!(APPEAR_SALON_KIND.len(), APPEAR.len().div_ceil(4));
         assert!(APPEAR.iter().all(|&hash| is_appearance(hash)));
         assert!(!is_appearance(0x1234_5678));
         assert_eq!(APPEAR.iter().filter(|&&h| is_makeup(h)).count(), 1049);
@@ -5527,5 +5563,19 @@ mod tests {
         assert!(!is_body_identity(0x87d0_59e0)); // hair
         assert!(!is_body_identity(0x4ede_6da6)); // make-up
         assert!(!is_body_identity(0x4c86_26cc)); // watch
+    }
+
+    #[test]
+    fn native_hair_and_nail_salon_pages_are_classified_separately() {
+        assert!(is_hair_style(0x0076_41f6));
+        assert!(is_hair_style(0x0091_ac53));
+        assert!(is_hair_color(0x0006_5737));
+        assert!(is_nails(0x00f9_e728)); // fingernails
+        assert!(is_nails(0x0cd0_abc7)); // toenails
+        assert!(is_salon_hair_or_nails(0x00f9_e728));
+        assert!(!is_hair_style(0x00f9_e728));
+        assert!(!is_hair_color(0x00f9_e728));
+        assert!(!is_nails(0x0076_41f6));
+        assert!(!is_salon_hair_or_nails(0x1234_5678));
     }
 }
