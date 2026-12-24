@@ -43,13 +43,20 @@ local pending_player_switch: {
 -- request re-acquires it instead of trusting a stale in-memory flag. Outfit requests use a short
 -- refresh window so individual look files recover after streaming eviction without flooding the
 -- single-slot command bridge on every 32 ms retry.
-local MODEL_RETRY_INTERVAL_MS = 4000.0
-local MAX_PENDING_MODEL_ATTEMPTS = 2
-local OUTFIT_REFRESH_INTERVAL_MS = 800.0
+local MODEL_RETRY_INTERVAL_MS = 250.0
+local MAX_PENDING_MODEL_ATTEMPTS = 32
+local OUTFIT_SUCCESS_REFRESH_INTERVAL_MS = 1000.0
+local OUTFIT_FAILED_RETRY_INTERVAL_MS = 500.0
+local OUTFIT_MAX_FAILED_ATTEMPTS = 2
+local OUTFIT_EXHAUSTED_RETRY_INTERVAL_MS = 10000.0
 local retained_models: {
     [string]: { requested_at: number, loaded_seen: boolean, attempts: number },
 } = {}
-local requested_outfits: { [string]: number } = {}
+type OutfitRequestState = {
+    last_attempt: number,
+    failed_attempts: number,
+}
+local requested_outfits: { [string]: OutfitRequestState } = {}
 local input_blocked = false
 local clock_ms = 0.0
 
@@ -64,6 +71,18 @@ local function forget_outfits(model: string)
             requested_outfits[key] = nil
         end
     end
+end
+
+local function native_handle_has_signal(ok: boolean, handle: any): boolean
+    if not ok or handle == nil then
+        return false
+    end
+    local text = if type(handle) == "string" then handle else tostring(handle)
+    -- VISE represents an unset native handle as sixteen NUL bytes. That is a non-empty Lua
+    -- string, so the old nil/""/all-zero check treated every failed request as successful.
+    local signal = string.gsub(text, "%z", "")
+    signal = string.gsub(signal, "%s", "")
+    return #signal > 0 and string.match(signal, "^[0xX]+$") == nil
 end
 
 local CONTROL_GROUPS = { 0, 1, 2 }
@@ -150,37 +169,12 @@ local function entity_exists(handle: unknown): boolean
     return ok and exists == true
 end
 
-local function apply_player_control(active: boolean)
-    local ok_id, player_id = pcall(vise.native.call, "PLAYER::PLAYER_ID", "->i32")
-    if not ok_id then
-        player_id = 0
-    end
-    local ok_control, control_error = pcall(
-        vise.native.call,
-        "PLAYER::SET_PLAYER_CONTROL",
-        "i32,b,i32->",
-        player_id,
-        not active,
-        0
-    )
-    if not ok_control and not warned_native["SET_PLAYER_CONTROL"] then
-        warned_native["SET_PLAYER_CONTROL"] = true
-        log("SET_PLAYER_CONTROL failed: " .. tostring(control_error))
-    end
-    local ok_p, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
-    if ok_p and type(ped) == "string" then
-        local ok_fire, fire_error = pcall(
-            vise.native.call,
-            "PLAYER::DISABLE_PLAYER_FIRING",
-            "h,b->",
-            ped,
-            active
-        )
-        if not ok_fire and not warned_native["DISABLE_PLAYER_FIRING"] then
-            warned_native["DISABLE_PLAYER_FIRING"] = true
-            log("DISABLE_PLAYER_FIRING failed: " .. tostring(fire_error))
-        end
-    end
+local function apply_player_control(_active: boolean)
+    -- The panel is a separate foreground Win32 window and its low-level mouse/keyboard guard
+    -- already consumes clicks, wheel and gameplay keys. Changing SET_PLAYER_CONTROL or
+    -- DISABLE_PLAYER_FIRING here raced the borrowed complete body (`lucia_body=theirs`) and
+    -- could terminate VODKA exactly while opening the panel. Keep the input lock to the verified
+    -- per-control API below; it blocks movement/camera/actions without mutating player state.
 end
 
 local function apply_control_group(group: number, active: boolean)
@@ -551,6 +545,7 @@ local function handle_command(raw: string)
             local look = tonumber(string.match(raw, '"look"%s*:%s*(%d+)') or "")
             local collection = tonumber(string.match(raw, '"collection"%s*:%s*(%d+)') or "")
             local component_pack = collection ~= nil and collection > 0
+            local model_loaded = false
 
             if not component_pack then
                 local state = retained_models[model]
@@ -561,7 +556,7 @@ local function handle_command(raw: string)
                     "u64->b",
                     model
                 )
-                local model_loaded = ok_loaded and loaded == true
+                model_loaded = ok_loaded and loaded == true
                 local model_lost = ok_loaded
                     and state ~= nil
                     and state.loaded_seen
@@ -576,17 +571,29 @@ local function handle_command(raw: string)
                     and not model_loaded
                     and state ~= nil
                     and not state.loaded_seen
-                    and state.attempts < MAX_PENDING_MODEL_ATTEMPTS
-                    and (now - state.requested_at) >= MODEL_RETRY_INTERVAL_MS
+                    and (
+                        (
+                            state.attempts < MAX_PENDING_MODEL_ATTEMPTS
+                            and (now - state.requested_at) >= MODEL_RETRY_INTERVAL_MS
+                        )
+                        or (
+                            state.attempts >= MAX_PENDING_MODEL_ATTEMPTS
+                            and (now - state.requested_at) >= 5000.0
+                        )
+                    )
                 local need_reference = state == nil or pending_retry
                 if need_reference then
-                    local attempts = if model_lost or state == nil then
-                        1
+                    local exhausted = state ~= nil
+                        and state.attempts >= MAX_PENDING_MODEL_ATTEMPTS
+                    local attempts: number
+                    if model_lost or state == nil or exhausted then
+                        attempts = 1
                     else
-                        state.attempts + 1
+                        attempts = state.attempts + 1
+                    end
                     -- Acquire our own reference even when an NPC already made the model resident;
                     -- otherwise moving away from that NPC can still evict a "cached" model.
-                    if had_reference then
+                    if had_reference and model_lost then
                         pcall(
                             vise.native.call,
                             "STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED",
@@ -618,50 +625,62 @@ local function handle_command(raw: string)
 
             if command.item_id == "load_outfit" then
                 local outfit_key = model .. ":" .. tostring(look or -1)
-                local last_attempt = requested_outfits[outfit_key]
-                local outfit_due = last_attempt == nil
-                    or (now - last_attempt) >= OUTFIT_REFRESH_INTERVAL_MS
-                if outfit_due then
-                    requested_outfits[outfit_key] = now
-                    local ok, handle = pcall(
-                        vise.native.call,
-                        "VISE::_REQUEST_MODEL_OUTFIT",
-                        "u64,u32->h",
-                        model,
-                        look or 0
-                    )
-                    local handle_text = if type(handle) == "string" then handle else tostring(handle or "")
-                    local handle_valid = ok
-                        and handle ~= nil
-                        and handle_text ~= ""
-                        and string.match(handle_text, "^[0xX0]+$") == nil
-                    local requested = handle_valid
-                    local collection_result = nil
-                    if collection ~= nil and collection > 0 then
-                        local ok_collection, result = pcall(
+                local state = requested_outfits[outfit_key]
+                -- Component-pack sources have no verified VISE direct outfit loader. Their
+                -- decoded catalogue layers are already usable, and `ask_files` handles residency.
+                -- Publishing the unsupported request every 120 ms only churned the single-slot
+                -- command bridge and delayed the next real panel action.
+                if component_pack and collection > 0 then
+                    if state == nil then
+                        requested_outfits[outfit_key] = {
+                            last_attempt = now,
+                            failed_attempts = OUTFIT_MAX_FAILED_ATTEMPTS,
+                        }
+                        log(
+                            string.format(
+                                "component-pack outfit %s look %s uses decoded/file loading (collection=%s)",
+                                model,
+                                tostring(look),
+                                tostring(collection)
+                            )
+                        )
+                    end
+                elseif model_loaded then
+                    local failed_attempts = if state == nil then 0 else state.failed_attempts
+                    local retry_interval = if failed_attempts == 0
+                        then OUTFIT_SUCCESS_REFRESH_INTERVAL_MS
+                        elseif failed_attempts >= OUTFIT_MAX_FAILED_ATTEMPTS
+                        then OUTFIT_EXHAUSTED_RETRY_INTERVAL_MS
+                        else OUTFIT_FAILED_RETRY_INTERVAL_MS
+                    local outfit_due = state == nil
+                        or (now - state.last_attempt) >= retry_interval
+                    if outfit_due then
+                        local ok, handle = pcall(
                             vise.native.call,
-                            "MISC::_REQUEST_OUTFIT_COLLECTION",
-                            "u32->b",
-                            collection
-                        )
-                        collection_result = tostring(ok_collection) .. ":" .. tostring(result)
-                        requested = requested or (ok_collection and result == true)
-                    end
-                    if not requested then
-                        requested_outfits[outfit_key] = nil
-                    end
-                    log(
-                        string.format(
-                            "request outfit %s look %s collection=%s: ok=%s requested=%s handle=%s collection_result=%s",
+                            "VISE::_REQUEST_MODEL_OUTFIT",
+                            "u64,u32->h",
                             model,
-                            tostring(look),
-                            tostring(collection),
-                            tostring(ok),
-                            tostring(requested),
-                            tostring(handle),
-                            tostring(collection_result)
+                            look or 0
                         )
-                    )
+                        local handle_valid = native_handle_has_signal(ok, handle)
+                        failed_attempts = if handle_valid then 0 else failed_attempts + 1
+                        requested_outfits[outfit_key] = {
+                            last_attempt = now,
+                            failed_attempts = failed_attempts,
+                        }
+                        if handle_valid or failed_attempts <= OUTFIT_MAX_FAILED_ATTEMPTS then
+                            log(
+                                string.format(
+                                    "request model outfit %s look %s: ok=%s handle_valid=%s failed_attempts=%s",
+                                    model,
+                                    tostring(look),
+                                    tostring(ok),
+                                    tostring(handle_valid),
+                                    tostring(failed_attempts)
+                                )
+                            )
+                        end
+                    end
                 end
             end
         end

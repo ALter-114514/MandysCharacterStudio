@@ -144,6 +144,105 @@ fn decode(value: &str) -> Option<Look> {
 }
 type Saved = [Option<Look>; SLOTS.len()];
 static SAVED: Mutex<Saved> = Mutex::new([None; SLOTS.len()]);
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceLook {
+    pub look: [u8; 16],
+    pub pieces: Vec<(u32, u32)>,
+}
+static SOURCES: OnceLock<Mutex<Vec<Option<SourceLook>>>> = OnceLock::new();
+
+fn sources() -> &'static Mutex<Vec<Option<SourceLook>>> {
+    SOURCES.get_or_init(|| Mutex::new((0..SLOTS.len()).map(|_| None).collect()))
+}
+
+fn source_path() -> Option<std::path::PathBuf> {
+    Some(settings::file()?.with_file_name("mandy-model-cache.ini"))
+}
+
+fn encode_source(source: &SourceLook) -> String {
+    let mut text = String::with_capacity(120 + source.pieces.len() * 12);
+    for byte in source.look {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    for (component, state) in &source.pieces {
+        text.push(' ');
+        text.push_str(&format!("{component:08x}:{state:08x}"));
+    }
+    text
+}
+
+fn decode_source(value: &str) -> Option<SourceLook> {
+    let mut fields = value.split_ascii_whitespace();
+    let raw_look = fields.next()?;
+    if raw_look.len() != 32 {
+        return None;
+    }
+    let mut look = [0u8; 16];
+    for (index, byte) in look.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw_look[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    let mut pieces = Vec::new();
+    for field in fields {
+        let (component, state) = field.split_once(':')?;
+        let piece = (
+            u32::from_str_radix(component, 16).ok()?,
+            u32::from_str_radix(state, 16).ok()?,
+        );
+        if !pieces.contains(&piece) {
+            pieces.push(piece);
+        }
+    }
+    (!pieces.is_empty()).then_some(SourceLook { look, pieces })
+}
+
+fn write_sources(cache: &[Option<SourceLook>]) -> Result<(), &'static str> {
+    let mut text = String::new();
+    for (index, item) in cache.iter().enumerate() {
+        if let Some(source) = item {
+            text.push_str(&format!("{} = {}\n", SLOTS[index].0, encode_source(source)));
+        }
+    }
+    let dst = source_path().ok_or("找不到 MOD 目录")?;
+    let tmp = dst.with_extension("ini.tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(&tmp, &dst))
+        .map_err(|_| "未能写入 mandy-model-cache.ini")
+}
+
+pub(crate) fn source_look(id: &str) -> Option<SourceLook> {
+    let index = slot(id)?;
+    sources().lock().ok()?.get(index).and_then(Clone::clone)
+}
+
+pub(crate) fn remember_source_pieces(id: &str, look: [u8; 16], pieces: &[(u32, u32)]) -> bool {
+    let Some(index) = slot(id) else {
+        return false;
+    };
+    let Some(row) = get(index) else {
+        return false;
+    };
+    if pieces.is_empty() || !row.matches(&look) {
+        return false;
+    }
+    let current = SourceLook {
+        look,
+        pieces: pieces.to_vec(),
+    };
+    let Ok(mut cache) = sources().lock() else {
+        return false;
+    };
+    if cache.get(index).and_then(Option::as_ref) == Some(&current) {
+        return true;
+    }
+    let previous = cache[index].clone();
+    cache[index] = Some(current);
+    if write_sources(&cache).is_err() {
+        cache[index] = previous;
+        return false;
+    }
+    true
+}
+
 pub fn recorded(i: usize) -> bool {
     SAVED
         .lock()
@@ -172,6 +271,28 @@ pub fn load() {
         }
     }
     *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+    let mut cached = vec![None; SLOTS.len()];
+    if let Some(text) = source_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let Some(index) = slot(key.trim()) else {
+                continue;
+            };
+            let Some(source) = decode_source(value.trim()) else {
+                continue;
+            };
+            if saved
+                .get(index)
+                .and_then(|row| *row)
+                .is_some_and(|row| row.matches(&source.look))
+            {
+                cached[index] = Some(source);
+            }
+        }
+    }
+    *sources().lock().unwrap_or_else(|e| e.into_inner()) = cached;
 }
 fn save(i: usize, row: Look) -> Result<(), &'static str> {
     let mut data = SAVED.lock().map_err(|_| "录入表忙")?;
@@ -189,6 +310,10 @@ fn save(i: usize, row: Look) -> Result<(), &'static str> {
         .and_then(|_| std::fs::rename(&tmp, &dst))
         .map_err(|_| "未能写入 mandy-npcs.ini，原记录保留")?;
     *data = copy;
+    if let Ok(mut cache) = sources().lock() {
+        cache[i] = None;
+        let _ = write_sources(&cache);
+    }
     Ok(())
 }
 
@@ -219,6 +344,10 @@ pub fn remove(i: usize) -> Result<Option<(u64, bool)>, &'static str> {
         .and_then(|_| std::fs::rename(&tmp, &dst))
         .map_err(|_| "未能更新 mandy-npcs.ini，原记录保留")?;
     *data = copy;
+    if let Ok(mut cache) = sources().lock() {
+        cache[i] = None;
+        let _ = write_sources(&cache);
+    }
     let should_release = released.is_some_and(|key| {
         should_release_model(key, i, &copy, active_model_key, active_custom_slot)
     });
@@ -473,6 +602,28 @@ mod tests {
         }
         assert_eq!(db().values().filter(|r| r.filed == 0x778938c0).count(), 127);
         assert!(decode("1b7b5555 3f4d392b 9842d04f666e29ba 1 8d468f22").is_none());
+    }
+
+    #[test]
+    fn source_look_cache_round_trips_exact_model_and_layers() {
+        let row = &db()[&(0x778938c0, 0x3f4d392b)];
+        let mut look = [0u8; 16];
+        look[..4].copy_from_slice(&row.kind.to_le_bytes());
+        look[4..8].copy_from_slice(&row.filed.to_le_bytes());
+        look[8] = 4;
+        let source = SourceLook {
+            look,
+            pieces: vec![
+                (0x9083_1591, 0x44e2_1c90),
+                (0x9a20_772d, 0x44e2_1c90),
+                (0x2d33_8191, 0x44e2_1c90),
+            ],
+        };
+        let encoded = encode_source(&source);
+        assert_eq!(decode_source(&encoded), Some(source.clone()));
+        assert!(row.matches(&source.look));
+        assert!(decode_source("short").is_none());
+        assert!(decode_source(&format!("{encoded} broken")).is_none());
     }
     #[test]
     fn same_model_other_face_is_not_a_match() {

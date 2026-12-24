@@ -21,6 +21,7 @@ mod datapatch;
 mod exports;
 mod hook;
 mod mem;
+mod native_loader;
 mod overlay;
 mod photos;
 mod roster;
@@ -50,7 +51,11 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateThread, GetCurrentProcess, GetCurrentProcessId,
 };
 
-const VERSION: &str = "Mandy's Character Studio 0.1.42 (alpha 3.06.81)";
+const VERSION: &str = concat!(
+    "Mandy's Character Studio ",
+    env!("CARGO_PKG_VERSION"),
+    " (alpha 3.06.86)"
+);
 
 /// The game this is for: game_scarlett_master.exe of the Xbox version 1.0.2.1, by its PE header.
 const GAME_MACHINE: u16 = 0x8664;
@@ -145,7 +150,9 @@ pub unsafe extern "C" fn vise_plugin_init(_host: *const c_void, info: *mut ViseP
 }
 
 #[no_mangle]
-pub extern "C" fn vise_plugin_shutdown(_host: *const c_void) {}
+pub extern "C" fn vise_plugin_shutdown(_host: *const c_void) {
+    crate::wears::shutdown_naked_state();
+}
 
 /// Fills `VS_SLOTS` from Windows' own winmm.dll, by full path (so not this DLL again).
 unsafe fn bind_real() {
@@ -207,6 +214,18 @@ pub(crate) fn log(line: &str) {
 
 unsafe extern "system" fn worker(_: *mut c_void) -> u32 {
     let host = module_path(std::ptr::null_mut());
+    if let Some(path) = SELF_PATH.get() {
+        let panic_log = path.with_file_name("protagonist-swap-panic.log");
+        std::panic::set_hook(Box::new(move |info| {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&panic_log)
+            {
+                let _ = writeln!(file, "{info}");
+            }
+        }));
+    }
     let how = if AS_PROXY {
         let bound = exports::VS_SLOTS.iter().filter(|&&s| s != 0).count();
         format!(

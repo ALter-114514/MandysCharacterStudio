@@ -103,6 +103,12 @@ const TOAST_WIDTH: i32 = 520;
 const TOAST_HEIGHT: i32 = 72;
 const TOAST_TIMER_ID: usize = 0x4e;
 const TOAST_LIFETIME: Duration = Duration::from_secs(3);
+const PROGRESS_WIDTH: i32 = 640;
+const PROGRESS_HEIGHT: i32 = 72;
+const PROGRESS_TOP: i32 = 26;
+const PROGRESS_TIMER_ID: usize = 0x51;
+const PROGRESS_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const PROGRESS_DONE_HOLD: Duration = Duration::from_millis(450);
 const PANEL_OPEN_ALPHA: u8 = 255;
 const LANGUAGE_BUTTON_MOTION: isize = 6000;
 const SELECTION_PULSE: Duration = Duration::from_millis(260);
@@ -153,6 +159,7 @@ static HOOK_OWNER_THREAD: AtomicU32 = AtomicU32::new(0);
 static HOOK_SYNC_DONE: AtomicBool = AtomicBool::new(false);
 static HOOK_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
+static PROGRESS_HWND: AtomicIsize = AtomicIsize::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static START_RETRY_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
 static HOOK_SYNC_RETRY_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
@@ -160,6 +167,17 @@ static STATUS: Mutex<String> = Mutex::new(String::new());
 static TOAST_TEXT: Mutex<String> = Mutex::new(String::new());
 static TOAST_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 static TOAST_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+struct ProgressState {
+    text: String,
+    percent: u8,
+    until: Option<Instant>,
+}
+
+static PROGRESS: Mutex<ProgressState> = Mutex::new(ProgressState {
+    text: String::new(),
+    percent: 0,
+    until: None,
+});
 static SELECTION_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static SELECTED_SLOT: AtomicIsize = AtomicIsize::new(0);
 static SELECTED_PLAYER_OUTFIT: AtomicIsize = AtomicIsize::new(-1);
@@ -866,6 +884,177 @@ fn expire_toast() {
     }
 }
 
+fn progress_origin() -> (i32, i32) {
+    unsafe {
+        (
+            (GetSystemMetrics(SM_CXSCREEN) - PROGRESS_WIDTH).max(0) / 2,
+            PROGRESS_TOP,
+        )
+    }
+}
+
+fn present_progress_window(show_if_hidden: bool) {
+    let hwnd = PROGRESS_HWND.load(Relaxed) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    let (x, y) = progress_origin();
+    unsafe {
+        if show_if_hidden {
+            set_rounded_region(hwnd, PROGRESS_WIDTH, PROGRESS_HEIGHT, 18);
+            SetLayeredWindowAttributes(hwnd, 0, 248, LWA_ALPHA);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                PROGRESS_WIDTH,
+                PROGRESS_HEIGHT,
+                SWP_NOACTIVATE,
+            );
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+/// Start a new non-modal loading indicator at the top centre of the screen. The caller updates
+/// it only at real work boundaries instead of projecting an invented elapsed-time percentage.
+pub fn begin_progress(text: impl Into<String>) {
+    let now = Instant::now();
+    let show = {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let show = state.until.is_none_or(|until| now >= until);
+        state.text = text.into();
+        state.percent = 1;
+        state.until = Some(now + PROGRESS_IDLE_TIMEOUT);
+        show
+    };
+    present_progress_window(show);
+}
+
+/// Advance the current indicator. Progress never moves backwards inside one operation, so a
+/// retry that re-enters an earlier helper cannot make the bar jump from 80% back to 20%.
+pub fn update_progress(percent: u8, text: impl Into<String>) {
+    let now = Instant::now();
+    let show = {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let show = state.until.is_none_or(|until| now >= until);
+        let next = percent.min(99);
+        if show || state.percent >= 100 || next >= state.percent {
+            state.percent = next;
+            state.text = text.into();
+        }
+        state.until = Some(now + PROGRESS_IDLE_TIMEOUT);
+        show
+    };
+    present_progress_window(show);
+}
+
+pub fn finish_progress(text: impl Into<String>) {
+    let now = Instant::now();
+    let show = {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let show = state.until.is_none_or(|until| now >= until);
+        state.text = text.into();
+        state.percent = 100;
+        state.until = Some(now + PROGRESS_DONE_HOLD);
+        show
+    };
+    present_progress_window(show);
+}
+
+pub fn cancel_progress() {
+    let was_active = {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let active = state.until.take().is_some();
+        state.text.clear();
+        state.percent = 0;
+        active
+    };
+    if was_active {
+        let hwnd = PROGRESS_HWND.load(Relaxed) as HWND;
+        if !hwnd.is_null() {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+    }
+}
+
+pub fn progress_loading() -> bool {
+    let now = Instant::now();
+    let state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    state.until.is_some_and(|until| now < until) && state.percent < 100
+}
+
+/// Update only the progress operation whose current label contains `owner`. Background game
+/// echoes must not replace the label or percentage of a newer panel/model transaction.
+pub fn update_progress_for(owner: &str, percent: u8, text: impl Into<String>) {
+    let now = Instant::now();
+    let show = {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let active = state.until.is_some_and(|until| now < until)
+            && state.percent < 100
+            && state.text.contains(owner);
+        if !active {
+            return;
+        }
+        let next = percent.clamp(state.percent, 99);
+        state.percent = next;
+        state.text = text.into();
+        state.until = Some(now + PROGRESS_IDLE_TIMEOUT);
+        false
+    };
+    present_progress_window(show);
+}
+
+pub fn finish_progress_for(owner: &str, text: impl Into<String>) {
+    let now = Instant::now();
+    {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let active = state.until.is_some_and(|until| now < until)
+            && state.percent < 100
+            && state.text.contains(owner);
+        if !active {
+            return;
+        }
+        state.text = text.into();
+        state.percent = 100;
+        state.until = Some(now + PROGRESS_DONE_HOLD);
+    }
+    present_progress_window(false);
+}
+
+fn expire_progress() {
+    let now = Instant::now();
+    let expired = {
+        let mut state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        if state.until.is_some_and(|until| now >= until) {
+            state.until = None;
+            state.percent = 0;
+            state.text.clear();
+            true
+        } else {
+            false
+        }
+    };
+    if expired {
+        let hwnd = PROGRESS_HWND.load(Relaxed) as HWND;
+        if !hwnd.is_null() {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+    }
+}
+
 pub fn set_open(open: bool) {
     let was_open = OPEN.swap(open, Relaxed);
     if was_open == open {
@@ -901,7 +1090,9 @@ pub fn set_open(open: bool) {
         PREVIOUS_FOREGROUND.store(foreground as isize, Relaxed);
         *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
         crate::log("preset panel: opened with =");
+        crate::log("preset panel: publishing modal input lock");
         crate::wears::set_panel_input_blocked(true);
+        crate::log("preset panel: modal input command published");
     }
     let hwnd = HWND_VALUE.load(Relaxed) as HWND;
     if hwnd.is_null() {
@@ -946,7 +1137,9 @@ pub fn set_open(open: bool) {
                 Relaxed,
             );
             PRESS_LEVEL.store(0, Relaxed);
+            crate::log("preset panel: painting opened window");
             redraw();
+            crate::log("preset panel: opened window painted");
             SetLayeredWindowAttributes(hwnd, 0, PANEL_OPEN_ALPHA, LWA_ALPHA);
             SetForegroundWindow(hwnd);
         } else {
@@ -1035,6 +1228,7 @@ fn run_window() {
     let class = wide("MandyLovePresetPanel");
     let title = wide("Mandy's Character Studio");
     let toast_class = wide("MandyLoveOutfitToast");
+    let progress_class = wide("MandyLoveLoadProgress");
     let wc = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(window_proc),
@@ -1059,9 +1253,22 @@ fn run_window() {
         lpszMenuName: std::ptr::null(),
         lpszClassName: toast_class.as_ptr(),
     };
+    let progress_wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(progress_window_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: std::ptr::null_mut(),
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: progress_class.as_ptr(),
+    };
     unsafe {
         RegisterClassW(&wc);
         RegisterClassW(&toast_wc);
+        RegisterClassW(&progress_wc);
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
         let toast = CreateWindowExW(
@@ -1085,6 +1292,27 @@ fn run_window() {
             SetTimer(toast, TOAST_TIMER_ID, PANEL_POLL_MS, None);
             ShowWindow(toast, SW_HIDE);
         }
+        let progress = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            progress_class.as_ptr(),
+            wide("加载进度").as_ptr(),
+            WS_POPUP,
+            (screen_w - PROGRESS_WIDTH).max(0) / 2,
+            PROGRESS_TOP,
+            PROGRESS_WIDTH,
+            PROGRESS_HEIGHT,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if !progress.is_null() {
+            PROGRESS_HWND.store(progress as isize, Relaxed);
+            set_rounded_region(progress, PROGRESS_WIDTH, PROGRESS_HEIGHT, 18);
+            SetLayeredWindowAttributes(progress, 0, 248, LWA_ALPHA);
+            SetTimer(progress, PROGRESS_TIMER_ID, PANEL_POLL_MS, None);
+            ShowWindow(progress, SW_HIDE);
+        }
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
             class.as_ptr(),
@@ -1104,6 +1332,10 @@ fn run_window() {
             let toast = TOAST_HWND.swap(0, Relaxed) as HWND;
             if !toast.is_null() {
                 DestroyWindow(toast);
+            }
+            let progress = PROGRESS_HWND.swap(0, Relaxed) as HWND;
+            if !progress.is_null() {
+                DestroyWindow(progress);
             }
             HOOK_OWNER_THREAD.store(0, Relaxed);
             STARTED.store(false, Relaxed);
@@ -1315,6 +1547,82 @@ unsafe fn paint_toast(hwnd: HWND) {
     unsafe { frame.finish() };
 }
 
+unsafe fn paint_progress(hwnd: HWND) {
+    let (frame, hdc) = unsafe { BufferedPaint::begin(hwnd, PROGRESS_WIDTH, PROGRESS_HEIGHT) };
+    let title_font = unsafe { make_font(16, FW_SEMIBOLD) };
+    let percent_font = unsafe { make_font(18, FW_SEMIBOLD) };
+    let (text, percent) = {
+        let state = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        (state.text.clone(), state.percent.min(100))
+    };
+    unsafe {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: PROGRESS_WIDTH,
+            bottom: PROGRESS_HEIGHT,
+        };
+        let old_brush = SelectObject(hdc, GetStockObject(DC_BRUSH));
+        let old_pen = SelectObject(hdc, GetStockObject(DC_PEN));
+        round_rect_colored(hdc, rect, 16, rgb(28, 23, 36), GOLD_DIM, 2);
+        text_in_rect(
+            hdc,
+            RECT {
+                left: 24,
+                top: 8,
+                right: PROGRESS_WIDTH - 106,
+                bottom: 38,
+            },
+            &text,
+            title_font,
+            GOLD_BRIGHT,
+            false,
+        );
+        text_in_rect(
+            hdc,
+            RECT {
+                left: PROGRESS_WIDTH - 102,
+                top: 7,
+                right: PROGRESS_WIDTH - 22,
+                bottom: 39,
+            },
+            &format!("{percent}%"),
+            percent_font,
+            TEXT,
+            true,
+        );
+        let track = RECT {
+            left: 24,
+            top: 45,
+            right: PROGRESS_WIDTH - 24,
+            bottom: 59,
+        };
+        round_rect_colored(hdc, track, 7, rgb(14, 12, 20), BORDER, 1);
+        if percent > 0 {
+            let width = (((track.right - track.left) as i64 * i64::from(percent)) / 100) as i32;
+            let fill = RECT {
+                left: track.left,
+                top: track.top,
+                right: (track.left + width.max(8)).min(track.right),
+                bottom: track.bottom,
+            };
+            round_rect_colored(
+                hdc,
+                fill,
+                7,
+                if percent == 100 { SUCCESS } else { GOLD },
+                NO_BORDER,
+                1,
+            );
+        }
+        DeleteObject(title_font);
+        DeleteObject(percent_font);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+    }
+    unsafe { frame.finish() };
+}
+
 unsafe extern "system" fn toast_window_proc(
     hwnd: HWND,
     msg: u32,
@@ -1333,6 +1641,30 @@ unsafe extern "system" fn toast_window_proc(
         }
         WM_DESTROY => {
             TOAST_HWND.store(0, Relaxed);
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe extern "system" fn progress_window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            unsafe { paint_progress(hwnd) };
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_TIMER if wparam == PROGRESS_TIMER_ID => {
+            expire_progress();
+            0
+        }
+        WM_DESTROY => {
+            PROGRESS_HWND.store(0, Relaxed);
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1814,6 +2146,14 @@ unsafe extern "system" fn window_proc(
                 .clear();
             unsafe {
                 KillTimer(hwnd, PANEL_TIMER_ID);
+                let progress = PROGRESS_HWND.swap(0, Relaxed) as HWND;
+                if !progress.is_null() {
+                    DestroyWindow(progress);
+                }
+                let toast = TOAST_HWND.swap(0, Relaxed) as HWND;
+                if !toast.is_null() {
+                    DestroyWindow(toast);
+                }
             }
             HWND_VALUE.store(0, Relaxed);
             unsafe { PostQuitMessage(0) };
@@ -2235,6 +2575,7 @@ fn apply_picked_model(target: PanelAction) {
         if !request_action(action, None) {
             return;
         }
+        begin_progress(format!("正在切换为 {name}"));
         set_status(format!("正在应用 {name}"));
         set_open(false);
     }
@@ -2266,6 +2607,7 @@ fn visible_outfit_selection() -> Option<usize> {
 
 fn apply_outfit(action: PanelAction, slot: usize, label: String) {
     if request_action(action, Some(slot)) {
+        begin_progress(format!("正在准备 {label}"));
         set_status(format!("正在穿戴 {label}"));
         set_open(false);
     }
@@ -2448,9 +2790,9 @@ fn localize_english(value: &str) -> String {
         ("恢复原生", "Restore Default"),
         ("特殊角色", "Special Character"),
         ("Moore · 特殊角色", "Moore · Special Character"),
-        ("Mandy 原版套装", "Mandy Native Outfit"),
+        ("原版套装", "Native Outfit"),
         ("我的套装", "My Outfit"),
-        ("Mandy 原版", "Mandy Native"),
+        ("原版服装", "Native"),
         ("无效服装", "Invalid outfit"),
         ("未知来源", "Unknown source"),
         ("已就绪", "Ready"),
@@ -3553,7 +3895,7 @@ unsafe fn paint(hwnd: HWND) {
             }
             let (source, description) = if settings::is_native_slot(slot) {
                 (
-                    "Mandy 原版".to_string(),
+                    "原版服装".to_string(),
                     format!("套装 {}/{}", slot + 1, settings::NATIVE_PRESET_SLOTS),
                 )
             } else {

@@ -1,5 +1,250 @@
 # Changelog
 
+## 0.1.58 — Exact source Look readiness before composition
+
+- Add a C++ exact-look residency query that resolves the selected model, Outfit hash and 16-byte
+  look identity, then asks the game loader whether that exact pair is ready. Aggregate
+  `loaded=3/4` counts are no longer enough to start composition.
+- Wait before composing cached Mandy/Vicki/Bailey/custom model layers when the exact source look is
+  still streaming. The `04-15-28` recording showed a cached Mandy look repeatedly composing into
+  the same unreadable address for over 30 seconds while one of four retained Mandy Outfits was
+  still unloaded.
+- Delay panel native presets until the selected Mandy source look is ready, and request the exact
+  model outfit again instead of building an invalid look from stale pieces.
+
+## 0.1.57 — Confirmed original wardrobe permanently replaces a panel preset
+
+- Release the fixed panel-preset lock after an explicit confirmed native-wardrobe Apply actually
+  succeeds, including when that Apply completes through the C++ persistent worker. Leaving the
+  wardrobe or rebuilding the selected model can no longer restore the previous panel preset over
+  the original game clothes.
+- Keep the existing confirmation rules: only a real Wear/Apply edge releases the preset; delayed
+  wardrobe echoes and preview navigation remain unable to do so.
+- Preserve the accepted native look as the new user outfit before clearing stale delayed state.
+
+## 0.1.56 — Real 0–100% Naked loading progress
+
+- Add the top-centre loading progress card to Naked enable and restore actions. Progress follows
+  real work boundaries: anatomy-owner resources count `ready/8` from 8–55%, complete appearance
+  composition advances to 68–85%, game/C++ confirmation waits at 95%, and acceptance finishes at
+  100%.
+- Keep background Naked resource prewarming silent; the progress card appears only after the
+  player explicitly clicks Naked.
+- Show Naked-specific completion and timeout messages instead of the generic clothing text.
+
+## 0.1.55 — Composer address-reuse safety, richer persistent apply coverage and Naked prewarm
+
+- Protect every live composer address from pool eviction, including pending outfit commits, Rust
+  retries, pending registrations, wardrobe transactions and the C++ worker's exact source look.
+  All references are invalidated together when a composer state is released, eliminating stale
+  address reuse that could show a different model's outfit after the game recycled the allocation.
+- Route refused Naked looks and refused settled native-wardrobe transactions through the C++
+  persistent apply queue. The 03-56 recording showed both paths still falling back to slower Rust
+  retries or direct calls outside C++.
+- Prewarm the eight Naked anatomy-owner model outfits once the world is stable. In the recording
+  the first Naked request needed about 21 seconds to stream those sources; prewarming while the
+  player is already in the world makes the action immediate instead of starting an 8-model load.
+- Preserve Naked state when the C++ worker is accepted and release it cleanly on timeout, without
+  recording the naked look as the ordinary saved outfit.
+
+## 0.1.54 — Session-safe C++ residency, repeat model switching and appearance continuity
+
+- Refresh every stale C++ model+Outfit handle after the game rebuilds a session or recycles its
+  streaming request manager. A table entry is no longer treated as proof of residency: the native
+  layer checks the game's loaded state and re-requests the exact pair after a bounded grace
+  period. This fixes the `loaded=6 → loaded=0` Naked and original-outfit failure in the
+  `03-32-18` recording.
+- Keep processing model selections, Naked source preparation and the C++ apply worker while the
+  game temporarily exposes an unresolved ped record during a live-model transaction. A second
+  click now supersedes the first model instead of being discarded, while outfit-only actions stay
+  blocked until ownership resolves.
+- Preserve an unreadable live-model composer record for the existing eight-second registration
+  window instead of destroying and rebuilding it on every retry. Selected model source looks are
+  also retained through the C++ loader, removing the repeated unreadable Vicki/Bailey/custom
+  composition loop.
+- Cache each model's latest accepted hair/make-up/accessory appearance and refresh that cache after
+  native presets and outfit commits. Switching back to Mandy now restores Mandy's player-selected
+  hairstyle instead of reviving the other model's look or Mandy's default source hair.
+- Fix the zero source-key path in the outfit toggle and reduce repetitive native-loader log noise.
+
+## 0.1.53 — C++ native outfit residency and persistent apply worker
+
+- Move the hot model+Outfit ownership path into a native C++20 module. Mandy's native wardrobe
+  source, Lucia's original wardrobe source, dynamic guest sources and anatomy-owner models are now
+  retained through the verified 1.0.2.1 request API instead of depending on a nearby NPC or a
+  one-frame transient look pointer.
+- Add a persistent C++ clothing transaction worker. A first dress refusal no longer drops the
+  selected look: the worker retries the exact same 16-byte look every 16 ms for up to 15 seconds,
+  survives panel focus changes and frame-rate spikes, and completes as soon as the game accepts it.
+- Validate the local-player pointer, model generation and outfit generation before every native
+  retry. A story handoff or a newer model/clothing/panel choice cancels the old job, preventing a
+  stale Lucia transaction from being applied to Jason or replacing a newer selection.
+- Keep source resources resident for Mandy's native presets, the saved player outfits, original
+  Lucia clothes, guest catalogue outfits and the complete dancer-style Naked body. This removes the
+  cold-source pattern seen in the 03:06:50 recording where outfit 4, Vicki street 01 and native
+  outfit 1 each had to be selected again.
+- Replace raw game-memory reads in the C++ loader with guarded `ReadProcessMemory` validation for
+  the model, Outfit list, count, data table and every entry, and retain the checked executable
+  prologues before any game call is allowed.
+
+## 0.1.52 — Reliable Naked anatomy and original-outfit loading
+
+- Hold each anatomy-owner ped **together with its outfit** through the verified 1.0.2.1
+  model-request API, matching Modmee/Z-ROX. A bare `REQUEST_MODEL` kept ped meshes resident but
+  did not retain the wardrobe outfits that provide the nipple, lower-anatomy and pubic-hair
+  layers, so Naked repeatedly timed out without composing a complete body.
+- Retain Lucia's exact source outfit while original clothes are being composed. This keeps the
+  hairstyle, garments and accessories resident even when Lucia's NPC is not nearby.
+- Keep a freshly composed look for an eight-second verification window instead of destroying it on the
+  first unreadable `look_pieces` call. Original outfits and Naked now retry the exact owned look
+  while archive registration completes, avoiding failed loads and repeated expensive recomposition.
+- Extend automatic Naked preparation to 30 seconds and release a completed Naked look cleanly if
+  the game refuses it instead of leaving a stale enabled flag with ordinary clothes still visible.
+- Fix the runtime version string so it follows `Cargo.toml` instead of reporting the old 0.1.46 label.
+
+## 0.1.51 — Complete dancer-style Naked body
+
+- Rebuild Naked from the selected model's stable body/appearance layers instead of filtering
+  the current worn snapshot. The old path failed with "naked could not be prepared" whenever a
+  preset or previous naked cache no longer contained a classified garment to remove.
+- Add complete female dancer/nudist anatomy: skin colour, upper nipple geometry, matching lower
+  anatomy and pubic hair. Exact body-to-anatomy matches and nearest-tone fallbacks cover Lucia,
+  Mandy, Vicki, Bailey and recorded NPC models.
+- Request the required anatomy-owner models one at a time through the streaming bridge and keep
+  retrying automatically until the complete look can be composed; the player no longer has to
+  click Naked repeatedly while resources load.
+- Hold the game's verified lower-anatomy content tag while Naked is active and release it when
+  Naked ends, the model changes, an explicit outfit is chosen or the plugin shuts down.
+
+## 0.1.50 — Salon hairstyles across every model family
+
+- Import all 183 adult-NPC hair-slot hashes from Modmee Character Editor's game capture.
+  Sixty-six of those native hairstyles were previously unknown to every local hair table.
+- Recognise NPC-only native hair on recorded custom models, so switching to a shop hairstyle
+  replaces the old cut instead of leaving it layered underneath.
+- Add a cross-model regression covering Lucia, Mandy, Vicki, Bailey and an NPC-only custom
+  hairstyle. Each model family keeps its hair colour, make-up, accessories and clothes while
+  the confirmed salon cut replaces only the previous hairstyle.
+
+## 0.1.49 — Complete salon hairstyle catalogue
+
+- Import all 232 game shop hairstyle hashes from Modmee Character Editor's exported wardrobe
+  catalogue, so cuts missing from Z-ROX and the guest-outfit tables are recognised as hair.
+- Fix the barber case where selecting **Wavy High Ponytail & Braids** (`0x0532d9d4`) changed only
+  the hair colour: the cut had been appended as an unknown garment, growing the look from 45 to 46
+  pieces while leaving the previous hairstyle visible.
+- A confirmed salon cut now replaces the old hairstyle as one appearance edit while preserving
+  the current hair colour, make-up, accessories and clothes. Added a regression covering the
+  exact recorded cut and a sorted/count check for the complete catalogue table.
+
+## 0.1.48 — Recoverable model switching and explicit-only wardrobe apply
+
+- Reject and immediately release composer look pointers whose records cannot be read. The old
+  one-frame retry kept dead pointers such as Vicki/custom-slot compositions alive for minutes,
+  leaving the live-model transaction pending, freezing the progress card and blocking the panel.
+- Release a failed live-model target when its bounded retry window expires, so an unsuccessful
+  model switch can never permanently prevent `=` from opening the panel again.
+- Add a bounded, generation-tagged retry for composed Mandy native outfits instead of retaining
+  an unreadable look pointer. Native outfits can rebuild on the next game tick when the composer
+  needs a fresh state.
+- Require a fresh Wear/Apply input for every native wardrobe, shop and salon selection. Complete
+  multi-garment previews are no longer auto-committed without Apply, and an old Apply edge only
+  has a 250 ms grace for the matching delayed record. Selecting another outfit, hat, glasses or
+  hairstyle cannot inherit the previous confirmation.
+- Restore normal hat/glasses/hair preview handling after model switches by keeping the visible
+  model and outfit baseline intact when a switch fails or is superseded.
+
+## 0.1.47 — Preset model handoff, missing-source loading and progress overlay
+
+- Treat selecting the fixed model that is already visibly active as an idempotent choice. It no
+  longer resets the runtime, discards the cached composition and spends several seconds rebuilding
+  the same Mandy model after a panel outfit was applied.
+- Capture the visible outfit even when it came from a fixed Mandy preset, so switching to another
+  model carries the selected clothes instead of reverting to that model's native outfit.
+- Extend the guest-outfit source-model retry budget from 48 ticks (under one second) to 360 ticks
+  (about six seconds). Delights and Joh stage looks can finish activating and streaming instead of
+  stopping with missing tops, bottoms or shoes.
+- Add a click-through 0–100% progress card at the top centre of the screen for model switches,
+  panel outfits, native wardrobe changes and original Lucia clothing. Percentages follow real
+  resource, composition and game-confirmation stages; 100% is held briefly before hiding.
+- Clear the progress card on superseded, refused or timed-out requests so it cannot remain on
+  screen as a false loading state.
+
+## 0.1.46 — Barber records, custom model cache and switch latency
+
+- Preserve every currently worn garment when the game sends a hair, make-up, nail or accessory
+  record with no clothing layers. Barber/cosmetic changes no longer replace the outfit with a
+  clothes-less composition.
+- Persist each custom model's exact look record and full component/state table to
+  `mandy-model-cache.ini`. Switching away and back no longer depends on the game retaining a
+  transient source-look pointer, and the cache survives a game restart.
+- Rebuild or reuse a cached model composition from its saved layer table when the previous
+  composer pointer has been reclaimed, then attempt the switch immediately instead of always
+  waiting for a delayed reload.
+- Allow one-frame composer registration and validate the exact body, garments and hairstyle before
+  applying a deferred look. This removes the repeatable Mandy native-outfit 2/8 no-op cases.
+- Stop the settings watcher from launching a second copy of a panel-owned model switch. The
+  duplicate request previously cancelled the first pending commit about one second later and
+  added an extra streaming wait.
+
+## 0.1.45 — Preset appearance guard and wardrobe performance
+
+- Clear an old native-wardrobe Wear confirmation whenever a panel/model outfit action begins.
+  Delayed Lucia wardrobe echoes can no longer be mistaken for a new Apply and replace Mandy's
+  chosen hairstyle after a native outfit preset.
+- Require a fresh native Wear edge before a panel preset yields to the game's wardrobe. This
+  keeps the selected model's current hair, make-up and accessories until the player explicitly
+  confirms another native outfit.
+- Leave Naked mode on every explicit outfit action, so a stale naked-retry flag cannot intercept
+  later clothing or leave newly switched models visually clothes-less.
+- Skip a complete native wardrobe rebuild when every rendered body, appearance and garment pair
+  already matches the visible ped.
+- Reuse complete original-outfit compositions by stable content instead of including the previous
+  look pointer, allowing repeated Apply actions to hit the existing composer cache.
+- Delay speculative wardrobe warming until navigation has been idle for 420 ms instead of
+  composing every outfit crossed during a fast scroll.
+- Stop publishing unsupported direct outfit requests for component-pack sources, and change the
+  Luau worker to retry invalid zero handles only twice before backing off. This removes the
+  120 ms native-request/log storm that delayed subsequent outfit and model switches.
+
+## 0.1.44 — Panel-open crash hotfix
+
+- Remove the unverified `VISE::_LOAD_OUTFIT_COLLECTION` and
+  `MISC::_REQUEST_OUTFIT_FROM_MODEL` calls introduced in 0.1.43. A component-pack request could
+  leave an asynchronous native task behind and terminate VODKA shortly afterwards while the
+  character panel was opening.
+- Keep the verified `VISE::_REQUEST_MODEL_OUTFIT` path for playable models and retain zero-handle
+  validation, resident-model waiting, retry throttling and load-command coalescing.
+- Restrict the modal input guard to the verified per-control disable API. Opening the panel no
+  longer mutates player control or firing state while a borrowed complete body is active.
+- Add focused panel-opening trace messages and a dedicated `protagonist-swap-panic.log` panic hook
+  so a future Rust panic records its exact source instead of terminating silently.
+
+## 0.1.43 — Compatibility reliability and streaming requests
+
+- Validate the complete component:state pair for every hairstyle layer instead of accepting a
+  disabled/empty state with the same component hash. Original outfits, My Outfits, native outfits
+  and catalogue outfits now all reject incomplete hair compositions for Mandy, Vicki, Bailey,
+  Lucia and custom slots.
+- Recover the selected model's source hairstyle when a transient clothing-only record omits all
+  hair layers, and allow an already frozen hairless appearance baseline to repair itself without
+  overriding an intentional player-chosen hairstyle.
+- Keep queued outfit/model retries during the game's transient ped-record reset. Previously the
+  unknown ownership state was incorrectly treated as a Jason handoff and cancelled the retry,
+  producing the observed 0.4–3 s delay after an otherwise valid Apply.
+- Continue a panel transaction during that brief handoff only when it carries the exact validated
+  Lucia ped pointer; confirmed Jason ownership remains blocked.
+- Fix the Luau streaming companion treating an unset 16-byte NUL native handle as success. Model
+  outfit requests now wait for the model to be resident before requesting its look, and pending
+  model loads no longer release their own streaming reference every retry.
+- Replace the invalid `_REQUEST_OUTFIT_COLLECTION(collection)` call with VISE's outfit-collection
+  loader for component-pack sources, and reduce model/outfit retry intervals from 4 s/800 ms to
+  250 ms/120 ms.
+- Coalesce identical model/outfit load commands for 80 ms before the Rust bridge writes them to
+  disk, avoiding the same temporary-file/rename cycle on every game frame while a resource waits.
+- Rename “Mandy 原版套装” to “原版套装 / Native Outfit”, since those slots are applied to the
+  currently selected model rather than switching the model back to Mandy.
+
 ## 0.1.42 — Mandy's Character Studio UI and installer
 
 - Renamed the user-facing product to **Mandy's Character Studio**; kept repository, DLL, and INI filenames unchanged for compatibility.

@@ -4,12 +4,15 @@
 # Local releases and staging
 /dist/
 /candidate-*/
+/release/
+/backups/
 
 # Runtime logs, saves, and identifiers
 *.log
 *.dmp
 *.pdb
 *.ini
+*.status
 !**/example-*.ini
 
 # Editor and OS files

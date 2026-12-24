@@ -108,6 +108,7 @@ $backupTargets = @(
     @{ Source = $targetScript; Relative = "scripts\mandy_live_preview.luau" },
     @{ Source = (Join-Path $modsDir "protagonist-swap.ini"); Relative = "mods\protagonist-swap.ini" },
     @{ Source = (Join-Path $modsDir "mandy-npcs.ini"); Relative = "mods\mandy-npcs.ini" },
+    @{ Source = (Join-Path $modsDir "mandy-model-cache.ini"); Relative = "mods\mandy-model-cache.ini" },
     @{ Source = (Join-Path $modsDir "protagonist-swap.log"); Relative = "mods\protagonist-swap.log" }
 )
 

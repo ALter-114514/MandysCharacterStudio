@@ -223,7 +223,7 @@ pub fn is_native_slot(index: usize) -> bool {
 pub fn slot_label(index: usize) -> String {
     let index = index.min(PRESET_SLOTS - 1);
     if is_native_slot(index) {
-        format!("Mandy 原版套装 {}/{}", index + 1, NATIVE_PRESET_SLOTS)
+        format!("原版套装 {}/{}", index + 1, NATIVE_PRESET_SLOTS)
     } else {
         format!(
             "我的套装 {}/{}",
@@ -1275,8 +1275,8 @@ mod tests {
     fn native_and_player_slots_have_distinct_labels() {
         assert_eq!(NATIVE_PRESET_SLOTS, 9);
         assert_eq!(USER_PRESET_START, 9);
-        assert_eq!(slot_label(0), "Mandy 原版套装 1/9");
-        assert_eq!(slot_label(8), "Mandy 原版套装 9/9");
+        assert_eq!(slot_label(0), "原版套装 1/9");
+        assert_eq!(slot_label(8), "原版套装 9/9");
         assert_eq!(slot_label(9), "我的套装 1/9");
         assert_eq!(slot_label(17), "我的套装 9/9");
     }

@@ -1,6 +1,6 @@
 [package]
 name = "protagonist-swap"
-version = "0.1.42"
+version = "0.1.58"
 edition = "2021"
 description = "Mandy's Character Studio: character, wardrobe, and saved-appearance manager for GTA VI 1.0.2.1"
 authors = ["Alter (@ALter-114514)"]
@@ -29,6 +29,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+cc = "=1.11.3"
 
 [profile.release]
 debug = true
