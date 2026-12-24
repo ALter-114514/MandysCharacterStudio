@@ -2,13 +2,13 @@
 
 *Formerly MandyLove++ (repository and runtime filenames remain unchanged for compatibility).*
 
-**Local source snapshot: 0.1.42 · Latest published GitHub release: v0.1.3**
+**Current source and public release: v0.1.42**
 
 An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI Xbox build 1.0.2.1**, running through a **VISE-compatible host such as VODKA**.
 
 [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) · [Issues and bug reports](https://github.com/ALter-114514/MandyLovePlusPlus/issues) · [Source](https://github.com/ALter-114514/MandyLovePlusPlus)
 
-> **Release status:** This working source tree is at **0.1.42**, but the newest published GitHub release is still **v0.1.3**. The v0.1.3 ZIP does not include the newer 0.1.42 changes described below. Check the release tag before installing.
+> **Release:** The **v0.1.42** release package includes the current source changes, Windows installer, DLL, debug symbols, and required Luau companion script.
 
 > **Language:** Documentation and the in-game panel are available in English and Simplified Chinese. Click the language control in the panel's left sidebar to switch; the choice is saved.
 
@@ -27,8 +27,8 @@ An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI 
 | **Game build** | GTA VI Xbox build **1.0.2.1** only |
 | **Runtime** | VODKA with VISE Luau and native-menu bridge |
 | **Panel** | Press `=`; English / Simplified Chinese |
-| **Source version** | 0.1.42 in this working tree |
-| **Published release** | v0.1.3; older than this source snapshot |
+| **Current version** | v0.1.42 |
+| **Published release** | v0.1.42 |
 
 ### Features
 
@@ -49,7 +49,7 @@ An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI 
 - English outfit descriptions are translated where known; character names and some source labels remain unchanged.
 - Cross-model original hair, nails, cosmetics, accessories, and some clothing records are not guaranteed to work identically on every model. The game build and selected model affect results.
 - The target is the Xbox game build running on Windows through VODKA/VISE; this is not an install for an Xbox console or a general-purpose PC build. Online use is untested.
-- The current public v0.1.3 release is older than the 0.1.42 source snapshot. Do not assume the latest release ZIP contains the features listed for 0.1.42.
+- Compatibility varies by model and item; use the release notes and report reproducible failures with the runtime log.
 
 ### Requirements
 
@@ -71,7 +71,7 @@ No game files are included. You must own and install a legitimate copy of the ga
 
 ### Install from a GitHub release
 
-The latest published release is **v0.1.3**, which is older than the 0.1.42 source snapshot described here. Download the [release ZIP](https://github.com/ALter-114514/MandyLovePlusPlus/releases) only if you want that published build. To use newer source changes, build from source below or wait for a matching release package.
+Download the **v0.1.42** [release ZIP](https://github.com/ALter-114514/MandyLovePlusPlus/releases). It contains the tested DLL, debug symbols, Luau companion script, bilingual documentation, and one-click installer. To build from source instead, follow the steps below.
 
 After extracting the package, close the game and VODKA, then double-click `install\Install-Mandy.bat`. Choose the VODKA folder—the one containing `vodka.exe`—in the folder picker. No command-line path needs to be copied or edited.
 
@@ -235,7 +235,7 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ## 中文
 
-**本地源码快照：0.1.42 · GitHub 最新公开 Release：v0.1.3**
+**当前源码与公开版：v0.1.42**
 
 MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
 
@@ -243,7 +243,7 @@ MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VIS
 
 **作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514) · **项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改
 
-> **发布状态：** 本地工作源码为 **0.1.42**，但 GitHub 最新公开 Release 仍是 **v0.1.3**。v0.1.3 的 ZIP 不包含下文所述的 0.1.42 新改动；下载前请核对版本号。
+> **发布版：** **v0.1.42** 发布包包含当前源码改动、Windows 安装器、DLL、调试符号和必需的 Luau 配套脚本。
 
 > **语言：** 文档与游戏内面板均支持英文和简体中文。点击面板左侧的语言按钮即可切换，选择会保存。
 
@@ -254,8 +254,8 @@ MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VIS
 | **游戏版本** | 仅 GTA VI Xbox 版 **1.0.2.1** |
 | **运行时** | VODKA + VISE Luau 与原生菜单桥接 |
 | **面板** | 按 `=` 打开；支持英文 / 简体中文 |
-| **本地源码** | 0.1.42 |
-| **公开发布版** | v0.1.3，早于当前源码 |
+| **当前版本** | v0.1.42 |
+| **公开发布版** | v0.1.42 |
 
 ### 功能
 
@@ -276,7 +276,7 @@ MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VIS
 - 英文界面会翻译已知服装描述；角色名和部分来源标签保留原名。
 - 跨模型的原版发型、指甲、妆容、饰品和部分服装记录不保证在所有模型上表现一致，效果取决于游戏版本与当前模型。
 - 本项目是在 Windows 上通过 VODKA/VISE 运行的 Xbox 游戏版本；不是安装到 Xbox 主机的 Mod，也不是通用 PC 版。线上模式未经测试。
-- 当前公开版 v0.1.3 早于 0.1.42 源码快照；不能假设最新 Release ZIP 已包含 0.1.42 的功能。
+- 兼容性会因模型和具体资源不同而变化；如遇到可复现问题，请附运行时日志反馈。
 
 ### 环境要求
 
@@ -298,7 +298,7 @@ MandyLove++ 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VIS
 
 ### 使用 GitHub Release 安装
 
-目前最新公开发布版是 **v0.1.3**，早于此文描述的 0.1.42 源码。只有需要该公开旧版时，才从 [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) 下载 ZIP。要使用较新的源码改动，请按下文从源码构建，或等待发布对应的新版本包。
+请从 [Releases](https://github.com/ALter-114514/MandyLovePlusPlus/releases) 下载 **v0.1.42** 发布 ZIP。压缩包包含已测试 DLL、调试符号、Luau 配套脚本、双语文档和一键安装器。也可以按下文自行从源码构建。
 
 解压安装包后，先完全关闭游戏与 VODKA，再双击 `install\Install-Mandy.bat`。在弹出的目录选择器中选取包含 `vodka.exe` 的 VODKA 文件夹；不必复制或手动输入路径。
 
