@@ -1,16 +1,37 @@
 # Mandy's Character Studio
 
-*Formerly MandyLove++ (runtime filenames remain unchanged for compatibility).*
+*Formerly MandyLove++ — runtime filenames remain unchanged so existing installs and configuration continue to work.*
 
-**Current source and public release: v0.1.42**
+**GTA VI Xbox 1.0.2.1 · VODKA / VISE · Character model, wardrobe and saved-NPC appearance manager by Alter**
 
-An in-game protagonist, wardrobe, and saved-NPC appearance manager for **GTA VI Xbox build 1.0.2.1**, running through a **VISE-compatible host such as VODKA**.
+[**Download v0.1.42**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.42/MandysCharacterStudio-v0.1.42.zip) · [Release notes](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.42) · [中文快速开始](#中文) · [Issues](https://github.com/ALter-114514/MandysCharacterStudio/issues)
 
-[Releases](https://github.com/ALter-114514/MandysCharacterStudio/releases) · [Issues and bug reports](https://github.com/ALter-114514/MandysCharacterStudio/issues) · [Source](https://github.com/ALter-114514/MandysCharacterStudio)
+<!-- Add a 15–30 second demo GIF and 2–3 screenshots here. Suggested order: panel overview, outfit switching, model switching, original Lucia wardrobe. -->
 
-> **Release:** The **v0.1.42** release package includes the current source changes, Windows installer, DLL, debug symbols, and required Luau companion script.
+## Quick start / 快速开始
 
-> **Language:** Documentation and the in-game panel are available in English and Simplified Chinese. Click the language control in the panel's left sidebar to switch; the choice is saved.
+**English**
+
+1. Close the game and VODKA completely.
+2. Download and extract `MandysCharacterStudio-v0.1.42.zip`.
+3. Run `install\Install-Mandy.bat` and select the folder containing `vodka.exe`.
+4. Start VODKA and launch the game normally. Press `=` to open the panel.
+
+**简体中文**
+
+1. 完全关闭游戏和 VODKA。
+2. 下载并解压 `MandysCharacterStudio-v0.1.42.zip`。
+3. 双击 `install\Install-Mandy.bat`，选择包含 `vodka.exe` 的 VODKA 目录。
+4. 正常启动 VODKA 和游戏，按 `=` 打开面板。
+
+> **Compatibility / 兼容性：** GTA VI Xbox build **1.0.2.1**, VODKA with VISE Luau and native-menu bridge. Back up your saves and VODKA configuration before updating.
+
+### Why use it / 主要功能
+
+- Switch the playable protagonist between **Mandy, original Lucia, Vicki and Bailey**, with **30 custom-model slots**.
+- Browse **300 complete outfit presets** and **9 player outfit slots**, then apply without restarting the game.
+- Use original Lucia clothing, hairstyles, make-up, nails, eyewear and accessories with compatible replacement models.
+- One-click installer with backups, bilingual **English / 简体中文** interface, and no backpack or carried-item hooks.
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or-later-blue.svg)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#requirements)
@@ -71,7 +92,7 @@ No game files are included. You must own and install a legitimate copy of the ga
 
 ### Install from a GitHub release
 
-Download the **v0.1.42** [release ZIP](https://github.com/ALter-114514/MandysCharacterStudio/releases). It contains the tested DLL, debug symbols, Luau companion script, bilingual documentation, and one-click installer. To build from source instead, follow the steps below.
+Download [**MandysCharacterStudio-v0.1.42.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.42/MandysCharacterStudio-v0.1.42.zip). It contains the tested DLL, debug symbols, Luau companion script, bilingual documentation, and one-click installer. To build from source instead, follow the steps below.
 
 After extracting the package, close the game and VODKA, then double-click `install\Install-Mandy.bat`. Choose the VODKA folder—the one containing `vodka.exe`—in the folder picker. No command-line path needs to be copied or edited.
 
@@ -298,7 +319,7 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 
 ### 使用 GitHub Release 安装
 
-请从 [Releases](https://github.com/ALter-114514/MandysCharacterStudio/releases) 下载 **v0.1.42** 发布 ZIP。压缩包包含已测试 DLL、调试符号、Luau 配套脚本、双语文档和一键安装器。也可以按下文自行从源码构建。
+请下载 [**MandysCharacterStudio-v0.1.42.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.42/MandysCharacterStudio-v0.1.42.zip)。压缩包包含已测试 DLL、调试符号、Luau 配套脚本、双语文档和一键安装器。也可以按下文自行从源码构建。
 
 解压安装包后，先完全关闭游戏与 VODKA，再双击 `install\Install-Mandy.bat`。在弹出的目录选择器中选取包含 `vodka.exe` 的 VODKA 文件夹；不必复制或手动输入路径。
 
