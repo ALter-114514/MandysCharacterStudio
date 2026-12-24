@@ -26,6 +26,8 @@
 
 > **Compatibility / 兼容性：** GTA VI Xbox build **1.0.2.1**, VODKA with VISE Luau and native-menu bridge. Back up your saves and VODKA configuration before updating.
 
+> **SHA-256:** `6034316e56a05bd3659fa77aa4578af8311d90342e8f56c0df41d189ebcca2c8`
+
 ### Why use it / 主要功能
 
 - Switch the playable protagonist between **Mandy, original Lucia, Vicki and Bailey**, with **30 custom-model slots**.
