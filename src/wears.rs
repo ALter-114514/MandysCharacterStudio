@@ -908,6 +908,32 @@ fn same_clothing_set(left: &[(u32, u32)], right: &[(u32, u32)]) -> bool {
     left.iter().all(|piece| right.contains(piece))
 }
 
+/// The native composer keeps this shared outfit base layer even when the requested outfit did
+/// not name it. Treating its presence as a different garment rejected valid outfit toggles and
+/// made them retry forever.
+const PERSISTENT_OUTFIT_BASE_LAYER: u32 = 0x283d_ec85;
+
+fn without_persistent_outfit_base(pieces: &[(u32, u32)]) -> Pieces {
+    pieces
+        .iter()
+        .copied()
+        .filter(|(component, _)| *component != PERSISTENT_OUTFIT_BASE_LAYER)
+        .collect()
+}
+
+/// Compare two already garment-only sets while ignoring the native composer's persistent base.
+fn same_garment_set(left: &[(u32, u32)], right: &[(u32, u32)]) -> bool {
+    same_clothing_set(
+        &without_persistent_outfit_base(left),
+        &without_persistent_outfit_base(right),
+    )
+}
+
+/// Extract garments from a rendered look and compare them with a garment-only set.
+fn same_outfit_garments(produced: &[(u32, u32)], garments: &[(u32, u32)]) -> bool {
+    same_garment_set(&clothing_part(produced, ClothingPart::Whole), garments)
+}
+
 /// Compare complete rendered layer sets without depending on list order or look pointers.
 fn same_piece_set(left: &[(u32, u32)], right: &[(u32, u32)]) -> bool {
     same_clothing_set(left, right)
@@ -933,7 +959,7 @@ fn native_look_matches(
     selected_id: &str,
 ) -> bool {
     selected_model_identity_complete(pieces, selected_id)
-        && same_clothing_set(&clothing_part(pieces, ClothingPart::Whole), clothing)
+        && same_outfit_garments(pieces, clothing)
         && same_clothing_set(&player_appearance_baseline(pieces, selected_id), appearance)
 }
 
@@ -1147,9 +1173,9 @@ fn plan_outfit_toggle(
         return Err("当前没有可捕获的玩家衣服".into());
     }
 
-    let current_is_native = same_clothing_set(&current.pieces, &native.pieces);
+    let current_is_native = same_garment_set(&current.pieces, &native.pieces);
     if let Some(existing) = existing.filter(|state| state.model_id == model_id) {
-        let same_pair = same_clothing_set(
+        let same_pair = same_garment_set(
             &existing.model_outfit.pieces,
             &existing.player_outfit.pieces,
         );
@@ -1167,7 +1193,7 @@ fn plan_outfit_toggle(
                 false,
             ));
         }
-        if same_clothing_set(&current.pieces, &existing.player_outfit.pieces) {
+        if same_garment_set(&current.pieces, &existing.player_outfit.pieces) {
             return Ok((
                 OutfitToggleState {
                     model_id: model_id.to_string(),
@@ -1204,7 +1230,7 @@ fn plan_outfit_toggle(
     }
     if let Some(player) = fallback_player
         .filter(|player| !player.pieces.is_empty())
-        .filter(|player| !same_clothing_set(&player.pieces, &native.pieces))
+        .filter(|player| !same_garment_set(&player.pieces, &native.pieces))
     {
         return Ok((
             OutfitToggleState {
@@ -1228,7 +1254,7 @@ fn plan_panel_outfit_toggle(
 ) -> Result<(OutfitToggleState, bool), String> {
     if panel_outfit_visible {
         let original = original.ok_or("尚未记录原版穿搭；请先从游戏衣柜穿上一套原版衣服")?;
-        if !same_clothing_set(&visible.pieces, &original.pieces) {
+        if !same_garment_set(&visible.pieces, &original.pieces) {
             return Ok((
                 OutfitToggleState {
                     model_id: model_id.into(),
@@ -1251,10 +1277,7 @@ fn cached_composition_matches(
     selected_model: &str,
 ) -> bool {
     composition_has_identity(produced, required_identity)
-        && same_clothing_set(
-            &clothing_part(produced, ClothingPart::Whole),
-            saved_clothing,
-        )
+        && same_outfit_garments(produced, saved_clothing)
         && same_clothing_set(
             &player_appearance_baseline(produced, selected_model),
             current_appearance,
@@ -3041,7 +3064,7 @@ fn wants_slot(part: ClothingPart, slot: clothing::Slot) -> bool {
 /// Leaving them unclassified moved them into the model's beauty baseline, where the next request
 /// filtered them out as already-present presentation and made a completed Apply fall back to the
 /// incomplete base look.
-const EXTRA_ORIGINAL_OUTFIT_LAYERS: [u32; 2] = [0x283d_ec85, 0xedbb_4cec];
+const EXTRA_ORIGINAL_OUTFIT_LAYERS: [u32; 2] = [PERSISTENT_OUTFIT_BASE_LAYER, 0xedbb_4cec];
 
 fn is_guest_garment(component: u32) -> bool {
     clothing::slot(component).is_some()
@@ -3895,23 +3918,40 @@ pub const NOT_FOUND: usize = 3;
 /// Values taken from a playable lead's model record and temporarily installed in the record of
 /// the character whose complete model is being used. Every original value is kept so ordinary
 /// story peds of that character are restored exactly when the borrowed body is released.
+///
+/// A live model switch can touch several character records before a new world session starts.
+/// Keep every borrowed record instead of replacing the single previous one: restoring an older
+/// record while its complete-body ped is still alive can crash the game, while refusing to borrow
+/// the next record leaves clothing on the previous model until a reload.
 struct BodyLend {
     record: usize,
     original: Vec<(usize, u32)>,
 }
 
-static BODY_LENT: Mutex<[Option<BodyLend>; settings::LEADS]> = Mutex::new([None, None]);
-/// The complete-model switch is deliberately deferred until a new game session. This prevents
-/// the selected character's record from being restored while the previous complete-body ped is
-/// still alive in the current world (which caused an immediate crash on Mandy -> Vicki).
-static BODY_SWITCH_WAIT_SAID: [AtomicBool; settings::LEADS] =
-    [AtomicBool::new(false), AtomicBool::new(false)];
+static BODY_LENT: Mutex<[Vec<BodyLend>; settings::LEADS]> = Mutex::new([Vec::new(), Vec::new()]);
 
-fn body_record_can_change(previous_record: Option<usize>, target_record: usize) -> bool {
-    match previous_record {
-        None => true,
-        Some(record) => record == target_record,
+#[cfg(test)]
+fn body_lend_has_record(lends: &[BodyLend], record: usize) -> bool {
+    lends.iter().any(|lend| lend.record == record)
+}
+
+/// Split retained records into the record still used by the local player and the records that
+/// may be restored at a session boundary. Keeping this selection pure makes the live-switch
+/// invariant testable without dereferencing game memory.
+fn partition_body_lends_for_restore(
+    lends: Vec<BodyLend>,
+    keep_record: Option<usize>,
+) -> (Vec<BodyLend>, Vec<BodyLend>) {
+    let mut kept = Vec::new();
+    let mut restoring = Vec::new();
+    for lend in lends {
+        if keep_record == Some(lend.record) {
+            kept.push(lend);
+        } else {
+            restoring.push(lend);
+        }
     }
+    (kept, restoring)
 }
 
 /// Base-game pedestrian and dancer records are not the same record layout as the custom/story
@@ -3933,8 +3973,8 @@ fn body_lend_offsets(character: &str) -> Vec<usize> {
     }
 }
 
-/// A new session may retire the previous complete model's borrowed record. The replacement is
-/// installed later by `build_entered`; doing both inside a live-world ped switch is unsafe.
+/// At a new session boundary the previous complete-body peds are gone, so every borrowed record
+/// except the model selected for this session can be restored without touching a live ped.
 fn settle_body_lend_for_session(lead: &Lead) {
     let key = settings::character(lead.index).key;
     let target = if settings::body_theirs(lead.index)
@@ -3947,13 +3987,18 @@ fn settle_body_lend_for_session(lead: &Lead) {
     } else {
         None
     };
-    let superseded = BODY_LENT
-        .lock()
-        .ok()
-        .and_then(|lent| lent[lead.index].as_ref().map(|current| current.record))
-        .is_some_and(|record| Some(record) != target);
-    if superseded {
-        body_give_back(Some(lead.index), false);
+    let (restored, failed) = restore_body_lends_for_lead(lead.index, target);
+    if restored > 0 || failed > 0 {
+        say(format_args!(
+            "{} body: system lend released; {} borrowed character record(s) restored{}",
+            lead.name,
+            restored,
+            if failed > 0 {
+                format!(" ({failed} retained for retry)")
+            } else {
+                String::new()
+            }
+        ));
     }
 }
 
@@ -4141,6 +4186,7 @@ pub struct Lead {
     prefetch_models: Mutex<Vec<(String, std::time::Instant)>>,
     prefetch_cursor: AtomicUsize,
     prefetch_next_at: Mutex<Option<std::time::Instant>>,
+    toggle_prefetch_next: Mutex<Option<std::time::Instant>>,
     /// Last exact native clothing match: (selected model key, garment-only pieces, stable look
     /// bytes). Reusing a native look keeps the game's outfit record, token and archive metadata
     /// intact; the composer is only needed when no native look has the same garment set.
@@ -4322,6 +4368,7 @@ impl Lead {
             prefetch_models: Mutex::new(Vec::new()),
             prefetch_cursor: AtomicUsize::new(0),
             prefetch_next_at: Mutex::new(None),
+            toggle_prefetch_next: Mutex::new(None),
             native_clothing_match: Mutex::new(None),
             naked: AtomicBool::new(false),
             naked_look: AtomicUsize::new(0),
@@ -4375,11 +4422,31 @@ fn restore_body_lend(lend: &BodyLend) -> bool {
     done
 }
 
+fn restore_body_lends_for_lead(index: usize, keep_record: Option<usize>) -> (usize, usize) {
+    let Ok(mut all) = BODY_LENT.lock() else {
+        return (0, 0);
+    };
+    let (mut kept, restoring) =
+        partition_body_lends_for_restore(std::mem::take(&mut all[index]), keep_record);
+    let mut restored = 0;
+    let mut failed = 0;
+    for lend in restoring {
+        if restore_body_lend(&lend) {
+            restored += 1;
+        } else {
+            failed += 1;
+            kept.push(lend);
+        }
+    }
+    all[index] = kept;
+    (restored, failed)
+}
+
 /// Installs the lead's playable identity and prototype data in the selected character's model
 /// record while its skeleton and body are used. The write happens immediately before BUILD_PED,
 /// from the game thread, so the constructor sees the lead's systems rather than the selected
-/// character's NPC defaults. Re-entering this function on another load first restores that
-/// character's own values.
+/// character's NPC defaults. A live switch borrows the next selected record without restoring an
+/// older record whose complete-body ped may still be alive in the current world.
 fn body_lend(lead: &Lead) -> bool {
     let own = lead.record.load(Relaxed);
     let other = lead.other_record.load(Relaxed);
@@ -4389,32 +4456,6 @@ fn body_lend(lead: &Lead) -> bool {
     let Ok(mut lent) = BODY_LENT.lock() else {
         return false;
     };
-    if lent[lead.index]
-        .as_ref()
-        .is_some_and(|previous| !body_record_can_change(Some(previous.record), other))
-    {
-        let first_wait = BODY_SWITCH_WAIT_SAID[lead.index].swap(true, Relaxed);
-        if !first_wait {
-            say(format_args!(
-                "{} body: theirs: complete-model switch postponed; restore the previous character record before the next world session",
-                lead.name
-            ));
-            crate::overlay::set_status(
-                "完整模型不能在当前世界中热切换；设置已保存，请返回主菜单并读取最近存档后生效",
-            );
-        }
-        return false;
-    }
-    if let Some(previous) = lent[lead.index].take() {
-        if !restore_body_lend(&previous) {
-            say(format_args!(
-                "{} body: theirs: refused: the previous character record borrow could not be restored",
-                lead.name
-            ));
-            lent[lead.index] = Some(previous);
-            return false;
-        }
-    }
 
     let Some(own_identity) = mem::u32(own + RECORD_IDENTITY) else {
         return false;
@@ -4429,21 +4470,51 @@ fn body_lend(lead: &Lead) -> bool {
 
     let character = settings::character(lead.index);
     let offsets = body_lend_offsets(character.id);
-
-    let mut original = Vec::with_capacity(offsets.len());
-    for &offset in &offsets {
-        let Some(value) = mem::u32(other + offset) else {
+    let existing_index = lent[lead.index]
+        .iter()
+        .position(|current| current.record == other);
+    let original = if let Some(existing) = existing_index {
+        let original = lent[lead.index][existing].original.clone();
+        if original.len() != offsets.len()
+            || original
+                .iter()
+                .zip(&offsets)
+                .any(|((recorded, _), wanted)| recorded != wanted)
+        {
             say(format_args!(
-                "{} body: theirs: refused before writing: character record +{offset:#x} could not be read",
+                "{} body: theirs: refused: retained record {other:#x} has a mismatched restoration table",
+                lead.name
+            ));
+            return false;
+        }
+        original
+    } else {
+        let mut original = Vec::with_capacity(offsets.len());
+        for &offset in &offsets {
+            let Some(value) = mem::u32(other + offset) else {
+                say(format_args!(
+                    "{} body: theirs: refused before writing: character record +{offset:#x} could not be read",
+                    lead.name
+                ));
+                return false;
+            };
+            original.push((offset, value));
+        }
+        original
+    };
+
+    let mut written = Vec::with_capacity(offsets.len());
+    for &offset in &offsets {
+        let Some(previous) = mem::u32(other + offset) else {
+            for (undo_offset, undo_value) in written.iter().rev() {
+                let _ = mem::write_u32(other + *undo_offset, *undo_value);
+            }
+            say(format_args!(
+                "{} body: theirs: refused and rolled back: character record +{offset:#x} could not be read before refresh",
                 lead.name
             ));
             return false;
         };
-        original.push((offset, value));
-    }
-
-    let mut written = Vec::with_capacity(offsets.len());
-    for (index, &offset) in offsets.iter().enumerate() {
         let Some(value) = mem::u32(own + offset) else {
             for (undo_offset, undo_value) in written.iter().rev() {
                 let _ = mem::write_u32(other + *undo_offset, *undo_value);
@@ -4464,81 +4535,33 @@ fn body_lend(lead: &Lead) -> bool {
             ));
             return false;
         }
-        written.push((offset, original[index].1));
+        written.push((offset, previous));
     }
 
     let identity = mem::u32(other + RECORD_IDENTITY).unwrap_or(0);
     let brawl = mem::u32(other + RECORD_BRAWL).unwrap_or(0);
     let stats = mem::u32(other + 0x1c0).unwrap_or(0);
+    let original_len = original.len();
+    let full_story_head = original_len != BODY_LEND_PEDESTRIAN.len();
+    if existing_index.is_none() {
+        lent[lead.index].push(BodyLend {
+            record: other,
+            original,
+        });
+    }
     say(format_args!(
-        "{} body: theirs: complete {} model: identity {identity:08x}, brawl {brawl:08x}, prototype data {stats:08x}, {} record words kept for exact restoration ({})",
+        "{} body: theirs: complete {} model: identity {identity:08x}, brawl {brawl:08x}, prototype data {stats:08x}, {} record words kept for exact restoration ({}; {} borrowed record(s) retained)",
         lead.name,
         character.name,
-        original.len(),
-        if original.len() == BODY_LEND_PEDESTRIAN.len() {
-            "native NPC face/body identity kept; brawl style only"
-        } else {
+        offsets.len(),
+        if full_story_head {
             "full story-head lend"
-        }
+        } else {
+            "native NPC face/body identity kept; brawl style only"
+        },
+        lent[lead.index].len()
     ));
-    lent[lead.index] = Some(BodyLend {
-        record: other,
-        original,
-    });
-    BODY_SWITCH_WAIT_SAID[lead.index].store(false, Relaxed);
     true
-}
-
-/// Restores the selected character's own record after the borrowed body is no longer in use.
-/// `lead = None` restores every lead; `only_where_released` is used by the background worker so
-/// an active complete-body session is never disturbed.
-pub fn body_give_back(lead: Option<usize>, only_where_released: bool) {
-    let Ok(mut lent) = BODY_LENT.lock() else {
-        return;
-    };
-    for (index, slot) in lent.iter_mut().enumerate() {
-        if lead.is_some_and(|wanted| wanted != index) {
-            continue;
-        }
-        if slot.is_none() {
-            continue;
-        }
-        if only_where_released {
-            // This runs on the mod's worker thread. Never call `wearing()` here: when the
-            // character look has not been cached yet it invokes the game's model/look routines,
-            // which are only legal on the game thread. The fields below mirror the cached part
-            // of `wearing()` using atomics only.
-            let lead = &LEADS[index];
-            let key = settings::character(index).key;
-            let active = key != 0
-                && !settings::restore()
-                && lead.other.load(Relaxed) == key
-                && lead.status.load(Relaxed) == READY
-                && lead.body_theirs();
-            if active {
-                continue;
-            }
-        }
-        if let Some(current) = slot.take() {
-            let done = restore_body_lend(&current);
-            let count = current.original.len();
-            if !done {
-                // A transient failed write must not discard the only copy of Mandy's originals.
-                // The worker retries on its next scan until the record is whole again.
-                *slot = Some(current);
-            }
-            say(format_args!(
-                "{} body: system lend released; {} original Mandy record words restored{}",
-                LEADS[index].name,
-                count,
-                if done {
-                    ""
-                } else {
-                    " (some writes failed; retained for retry)"
-                }
-            ));
-        }
-    }
 }
 
 pub fn naked_on() -> bool {
@@ -11071,7 +11094,7 @@ impl Lead {
             });
             if let Some((cached_key, cached_clothing, pointer)) = cached {
                 if cached_key == key
-                    && same_clothing_set(&cached_clothing, clothing)
+                    && same_garment_set(&cached_clothing, clothing)
                     && look_pieces(pointer as u64)
                         .is_some_and(|pieces| preserves_appearance(&pieces))
                 {
@@ -11438,10 +11461,7 @@ impl Lead {
         let look_preserves_current = |look: usize| {
             look_pieces(look as u64).is_some_and(|pieces| {
                 composition_has_identity(&pieces, &base)
-                    && same_clothing_set(
-                        &clothing_part(&pieces, ClothingPart::Whole),
-                        &saved_clothing,
-                    )
+                    && same_outfit_garments(&pieces, &saved_clothing)
                     && same_clothing_set(
                         &player_appearance_baseline(&pieces, selected_id),
                         &appearance,
@@ -11660,7 +11680,7 @@ impl Lead {
         let restoring_original = self.original_panel_outfit.lock().is_ok_and(|original| {
             original
                 .as_ref()
-                .is_some_and(|outfit| same_clothing_set(&outfit.pieces, &saved.pieces))
+                .is_some_and(|outfit| same_garment_set(&outfit.pieces, &saved.pieces))
         });
         let done = self.apply_saved_outfit(saved);
         if done {
@@ -13004,6 +13024,9 @@ impl Lead {
         if let Ok(mut next) = self.prefetch_next_at.lock() {
             *next = None;
         }
+        if let Ok(mut next) = self.toggle_prefetch_next.lock() {
+            *next = None;
+        }
         if let Ok(mut failed) = self.merge_failed.lock() {
             failed.clear();
         }
@@ -13682,6 +13705,83 @@ impl Lead {
         true
     }
 
+    fn toggle_prefetch_due(&self) -> bool {
+        let Ok(mut next) = self.toggle_prefetch_next.lock() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if next.is_some_and(|at| now < at) {
+            return false;
+        }
+        *next = Some(now + std::time::Duration::from_millis(350));
+        true
+    }
+
+    /// Warm the exact composition the "切换衣服" button will need next. Its first click can then
+    /// reuse `merge_by_pieces` instead of allocating and registering a new composer record.
+    fn prefetch_toggle_outfit_target(&self) {
+        if self.naked.load(Relaxed)
+            || !self.live_model_matches_selection()
+            || !self.merge_appearance_ready.load(Relaxed)
+        {
+            return;
+        }
+        let Ok(current) = self.current_default_outfit() else {
+            return;
+        };
+        let Ok(native) = self.selected_model_native_outfit() else {
+            return;
+        };
+        let original = self
+            .original_panel_outfit
+            .lock()
+            .ok()
+            .and_then(|held| held.clone());
+        let model_id = self.selected_model_id();
+        let was_panel_outfit = settings::fixed_preset() || self.using_panel_outfit.load(Relaxed);
+        let Ok((next, apply_model)) = plan_panel_outfit_toggle(
+            model_id,
+            &current,
+            &native,
+            original.as_ref(),
+            was_panel_outfit,
+        ) else {
+            return;
+        };
+        let target = if apply_model {
+            next.model_outfit
+        } else {
+            next.player_outfit
+        };
+        let saved_clothing = clothing_part(&target.pieces, ClothingPart::Whole);
+        if saved_clothing.is_empty() {
+            return;
+        }
+        let Ok((base, appearance, _, _, model_filed, selected_pieces)) =
+            self.current_composition_layers()
+        else {
+            return;
+        };
+        if base.is_empty()
+            || self
+                .native_look_for_clothing(&saved_clothing, &appearance)
+                .is_some()
+        {
+            return;
+        }
+        let model_generation = self.model_generation_now();
+        let outfit_generation = self.outfit_generation_now();
+        if !self.request_saved_outfit_source(&saved_clothing, model_generation, outfit_generation) {
+            return;
+        }
+        let order = self.inherited_model_order(&selected_pieces);
+        let all = merge_inherited_model_order(&order, &base, &appearance, &saved_clothing);
+        let filed = destination_filed(model_filed, target.filed);
+        let mut required = base;
+        required.extend(saved_clothing);
+        let _ = self.compose_cached(&all, filed, 0x4445_4641_554c_5401, &required);
+    }
+
     /// Warm the item under the cursor, the selected card, and one item from the visible page per
     /// throttled step. This keeps the single-slot Lua bridge from being overwritten while moving
     /// the expensive first stream request ahead of the user's apply click.
@@ -13719,6 +13819,9 @@ impl Lead {
             if (start..end).contains(&slot) && self.prefetch_wardrobe_slot(slot, false) {
                 self.prefetch_cursor.fetch_add(1, Relaxed);
             }
+        }
+        if self.toggle_prefetch_due() {
+            self.prefetch_toggle_outfit_target();
         }
     }
 
@@ -15430,7 +15533,6 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
     settings::deactivate_preset_for_world();
     for lead in &LEADS {
         settle_body_lend_for_session(lead);
-        BODY_SWITCH_WAIT_SAID[lead.index].store(false, Relaxed);
         // Runtime composed looks do not survive a game session. Clear the old model's layers
         // before the new session asks for looks, so a Vicki outfit can never become Lucia's base.
         lead.reset_session_runtime();
@@ -15769,6 +15871,7 @@ fn preset_keys(lead: &Lead) {
             }
             let name = preview_name().unwrap_or(id);
             let was_fixed = settings::fixed_preset();
+            lead.capture_model_switch_outfit();
             if settings::select_character(lead.index, id) {
                 cancel_preview();
                 lead.naked.store(false, Relaxed);
@@ -15782,15 +15885,48 @@ fn preset_keys(lead: &Lead) {
                 if was_fixed {
                     lead.preset_once.store(true, Relaxed);
                 }
-                BODY_SWITCH_WAIT_SAID[lead.index].store(false, Relaxed);
-                crate::overlay::set_status(format!(
-                    "已保存 {name}；返回主菜单并读取最近存档后生效，重新进入后无需再次确认"
-                ));
-                say(format_args!(
-                    "{} protagonist: confirmed {} and saved the selection; next player build will use it without re-confirmation",
-                    lead.name,
-                    name
-                ));
+                lead.begin_live_model_application(id);
+                lead.clear_wardrobe_retry();
+                crate::overlay::set_open(false);
+                crate::overlay::update_progress(20, format!("正在读取 {name} 的模型外观"));
+                match lead.apply_full_look_live(
+                    id,
+                    "the confirmed fixed model",
+                    Some(local_player()),
+                ) {
+                    Ok(true) => {
+                        if lead.has_preserved_outfit() {
+                            crate::overlay::update_progress(82, "正在恢复切换前的服装");
+                        } else {
+                            crate::overlay::finish_progress(format!("{name} 已切换完成"));
+                        }
+                        crate::overlay::set_status(format!(
+                            "已立即切换为 {name} 的完整外观，无需重新读取存档"
+                        ));
+                    }
+                    Ok(false) => {
+                        crate::overlay::update_progress(88, "正在等待游戏确认模型");
+                        crate::overlay::set_status(format!(
+                            "{name} 已合成，游戏正在自动应用到当前主角"
+                        ));
+                    }
+                    Err(reason) => {
+                        let retrying = lead.schedule_live_model_retry(false);
+                        if retrying {
+                            crate::overlay::update_progress(
+                                34,
+                                format!("正在加载 {name} 的模型资源"),
+                            );
+                        } else {
+                            crate::overlay::cancel_progress();
+                        }
+                        crate::overlay::set_status(if retrying {
+                            format!("未能实时套用 {name}：{reason}；已保存选择并等待资源自动重试")
+                        } else {
+                            format!("{name} 的模型资源加载超时，请重新点击：{reason}")
+                        });
+                    }
+                }
             } else {
                 crate::overlay::set_status(format!(
                     "未能保存 {name}：模型记录或配置文件写入失败，原设置保持不变"
@@ -15887,7 +16023,6 @@ fn preset_keys(lead: &Lead) {
             ));
             return;
         }
-        let borrowed_body_in_world = settings::body_theirs(0) || lead.other.load(Relaxed) != 0;
         let was_fixed_preset = settings::fixed_preset();
         lead.capture_model_switch_outfit();
         if !settings::select_character(0, id) {
@@ -15897,25 +16032,15 @@ fn preset_keys(lead: &Lead) {
         if was_fixed_preset {
             lead.preset_once.store(true, Relaxed);
         }
-        // The INI now names the fixed model for the next world rebuild, but this session uses a
-        // complete composed appearance on the current safe skeleton so the click is visible now.
-        // Always re-resolve an explicitly chosen fixed model (especially Lucia after borrowed
-        // body play). The composer's signature cache still makes an unchanged rebuild immediate.
+        // The INI names the fixed model immediately. BUILD_PED can now borrow that model's record
+        // without restoring the previous borrowed record, so a live switch no longer depends on
+        // a world reload. Always re-resolve an explicitly chosen model; the signature cache still
+        // makes an unchanged rebuild immediate.
         lead.begin_live_model_application(id);
         lead.clear_wardrobe_retry();
         crate::overlay::set_open(false);
         crate::overlay::update_progress(20, format!("正在读取 {name} 的模型外观"));
         match lead.apply_full_look_live(id, "the selected fixed model", Some(local_player())) {
-            Ok(true) if id == "lucia" && borrowed_body_in_world => {
-                if lead.has_preserved_outfit() {
-                    crate::overlay::update_progress(82, "正在恢复切换前的服装");
-                } else {
-                    crate::overlay::finish_progress("模型切换完成");
-                }
-                crate::overlay::set_status(
-                    "已切回露西亚外观；本局底层仍在借用上一个角色记录，原版手机、剧情和动作需返回主菜单读取存档后才完整恢复。露西亚选择已保存，下次启动不再借用",
-                )
-            }
             Ok(true) => {
                 if lead.has_preserved_outfit() {
                     crate::overlay::update_progress(82, "正在恢复切换前的服装");
@@ -15923,7 +16048,7 @@ fn preset_keys(lead: &Lead) {
                     crate::overlay::finish_progress(format!("{name} 已切换完成"));
                 }
                 crate::overlay::set_status(format!(
-                    "已立即切换为 {name} 的外观；下次读档将使用该固定完整模型"
+                    "已立即切换为 {name} 的完整外观，无需重新读取存档"
                 ))
             }
             Ok(false) => {
@@ -17439,40 +17564,41 @@ pub fn code_ready(base: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        another_lead_owns_active_local, best_outfit_delta, body_lend_offsets,
-        body_record_can_change, body_worn_leaves_to_game, cached_composition_matches, clothing,
-        clothing_part, combine_guest_appearance, combine_guest_appearance_for,
-        combine_guest_clothing, composition_has_identity, composition_is_complete,
-        composition_keeps_requested_hair, composition_preserves_hair_presence, destination_filed,
-        filed_from_look_identity, fixed_model_selection_is_already_visible, guest_anatomy,
-        guest_beauty, incoming_is_complete_selected_body, is_guest_brows, is_guest_garment,
-        is_guest_hair, is_guest_hair_accessory, is_guest_hair_color, is_guest_hair_style,
-        is_guest_lashes, is_lucia_body_identity, is_naked_anatomy, is_native_outfit_base_layer,
-        is_shop_cosmetic, keeps_mandy_source_beauty, known_complete_model_body,
-        known_kind_one_component, lead_custom_slot, lead_for_ped_record, lead_outfit_preset_state,
-        lead_owns_active_local, lead_owns_lucia_outfit_state, legacy_model_path_allowed,
-        live_model_owner_matches, merge_appearance_patch, merge_inherited_model_order,
-        merge_kind_one_layer, merge_lucia_clothes_appearance, merge_outfit_patch_layers,
-        merge_signature, missing_guest_coverage, mutable_outfit_snapshot, naked_anatomy_for_base,
+        another_lead_owns_active_local, best_outfit_delta, body_lend_has_record, body_lend_offsets,
+        body_worn_leaves_to_game, cached_composition_matches, clothing, clothing_part,
+        combine_guest_appearance, combine_guest_appearance_for, combine_guest_clothing,
+        composition_has_identity, composition_is_complete, composition_keeps_requested_hair,
+        composition_preserves_hair_presence, destination_filed, filed_from_look_identity,
+        fixed_model_selection_is_already_visible, guest_anatomy, guest_beauty,
+        incoming_is_complete_selected_body, is_guest_brows, is_guest_garment, is_guest_hair,
+        is_guest_hair_accessory, is_guest_hair_color, is_guest_hair_style, is_guest_lashes,
+        is_lucia_body_identity, is_naked_anatomy, is_native_outfit_base_layer, is_shop_cosmetic,
+        keeps_mandy_source_beauty, known_complete_model_body, known_kind_one_component,
+        lead_custom_slot, lead_for_ped_record, lead_outfit_preset_state, lead_owns_active_local,
+        lead_owns_lucia_outfit_state, legacy_model_path_allowed, live_model_owner_matches,
+        merge_appearance_patch, merge_inherited_model_order, merge_kind_one_layer,
+        merge_lucia_clothes_appearance, merge_outfit_patch_layers, merge_signature,
+        missing_guest_coverage, mutable_outfit_snapshot, naked_anatomy_for_base,
         naked_anatomy_is_present, native_look_matches, native_preset_slot_in, nonzero_look,
         normalize_mandy_body, normalize_selected_body, original_outfit_fallback_appearance,
         original_outfit_layers, outfit_delta, outfit_owned_appearance, outfit_patch_is_satisfied,
         panel_action_allowed_during_model_transition, panel_open_owner_allowed,
-        patch_retry_owner_matches, pending_look_still_current, pieces_have_complete_selected_model,
-        plan_outfit_toggle, player_appearance_baseline, raw_complete_record_decision,
-        raw_wardrobe_layers, remaining_attempt_progress, remember_outfit_snapshot,
-        remove_patch_sources, required_outerwear_is_present, restore_previous_outfit_appearance,
-        restored_player_appearance, row_body_identity, same_clothing_set,
-        saved_default_source_request, selected_model_identity_complete, selected_model_key,
-        selected_model_needs_clothes_base, split_guest_layers, split_guest_layers_for,
-        split_guest_layers_for_character, split_mandy_identity, split_requested_appearance,
-        split_requested_appearance_for_character, startup_model_needs_settle,
-        startup_outfit_prefetch_applicable, supersedes_pending_transition,
-        transient_patch_may_persist_user_state, wardrobe_confirm_matches,
-        wardrobe_confirm_matches_with_lead, wardrobe_layers_hold_complete_outfit,
-        wardrobe_layers_patch, wardrobe_pieces_are_strict_subset, wardrobe_raw_decision,
-        wardrobe_raw_layers_decision, wardrobe_record_is_small_item_change,
-        wardrobe_record_may_commit, wardrobe_unconfirmed_preview_waits, ClothingPart, GameOutfitId,
+        partition_body_lends_for_restore, patch_retry_owner_matches, pending_look_still_current,
+        pieces_have_complete_selected_model, plan_outfit_toggle, player_appearance_baseline,
+        raw_complete_record_decision, raw_wardrobe_layers, remaining_attempt_progress,
+        remember_outfit_snapshot, remove_patch_sources, required_outerwear_is_present,
+        restore_previous_outfit_appearance, restored_player_appearance, row_body_identity,
+        same_clothing_set, same_outfit_garments, saved_default_source_request,
+        selected_model_identity_complete, selected_model_key, selected_model_needs_clothes_base,
+        split_guest_layers, split_guest_layers_for, split_guest_layers_for_character,
+        split_mandy_identity, split_requested_appearance, split_requested_appearance_for_character,
+        startup_model_needs_settle, startup_outfit_prefetch_applicable,
+        supersedes_pending_transition, transient_patch_may_persist_user_state,
+        wardrobe_confirm_matches, wardrobe_confirm_matches_with_lead,
+        wardrobe_layers_hold_complete_outfit, wardrobe_layers_patch,
+        wardrobe_pieces_are_strict_subset, wardrobe_raw_decision, wardrobe_raw_layers_decision,
+        wardrobe_record_is_small_item_change, wardrobe_record_may_commit,
+        wardrobe_unconfirmed_preview_waits, BodyLend, ClothingPart, GameOutfitId,
         HeadAccessorySlot, Lead, LiveModelComposition, LookRetry, MergeState,
         MutableOutfitSnapshot, OriginalClothesPending, OutfitDelta, OutfitPatch, OutfitPatchRetry,
         OutfitRuntimeCommit, PendingCommitRelation, PendingComposition, PendingOutfitCommit,
@@ -17481,15 +17607,32 @@ mod tests {
         LOCAL_LOOK_SETTLE_DELAY, LUCIA_KEY, MANDY_KEY, MODEL_EYEWEAR, MODEL_FACECOVER,
         MODEL_HEADWEAR, NAKED_ANATOMY_OWNER_MODELS, NAKED_LOWER_ANATOMY, NAKED_PLAIN_VARIANT,
         NAKED_PUBIC_HAIR, NAKED_SKIN_COLOUR, NAKED_UPPER_ANATOMY, NATIVE_OUTFIT_BASE_LAYERS,
-        NPC_HAIR_STYLES, SHARED_BODY_SKIN_LAYER, STARTUP_OUTFIT_PREFETCH_MAX_ATTEMPTS,
-        STARTUP_OUTFIT_PREFETCH_RETRY_DELAY, VICKI_KEY, WARDROBE_CONFIRM_ECHO_GRACE,
-        WARDROBE_CONFIRM_LEAD, WARDROBE_DELAYED_STAGE_CONFIRM_LEAD, WARDROBE_PREVIEW_TTL,
-        WARDROBE_REQUEST_SETTLE_DELAY, WARDROBE_SMALL_ITEM_CONFIRM_LEAD,
+        NPC_HAIR_STYLES, PERSISTENT_OUTFIT_BASE_LAYER, SHARED_BODY_SKIN_LAYER,
+        STARTUP_OUTFIT_PREFETCH_MAX_ATTEMPTS, STARTUP_OUTFIT_PREFETCH_RETRY_DELAY, VICKI_KEY,
+        WARDROBE_CONFIRM_ECHO_GRACE, WARDROBE_CONFIRM_LEAD, WARDROBE_DELAYED_STAGE_CONFIRM_LEAD,
+        WARDROBE_PREVIEW_TTL, WARDROBE_REQUEST_SETTLE_DELAY, WARDROBE_SMALL_ITEM_CONFIRM_LEAD,
     };
     use crate::roster;
     use crate::settings;
     use crate::zrox;
     use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn outfit_toggle_ignores_the_native_composer_base_layer() {
+        let wardrobe = 0x44e2_1c90;
+        let produced = [
+            (PERSISTENT_OUTFIT_BASE_LAYER, wardrobe),
+            (0x00f9_06ae, wardrobe),
+            (0xe043_fc8f, wardrobe),
+        ];
+        let requested = [(0x00f9_06ae, wardrobe), (0xe043_fc8f, wardrobe)];
+        assert!(is_guest_garment(PERSISTENT_OUTFIT_BASE_LAYER));
+        assert!(same_outfit_garments(&produced, &requested));
+        assert!(
+            !same_clothing_set(&clothing_part(&produced, ClothingPart::Whole), &requested),
+            "the old exact comparison is the regression that left the toggle retrying"
+        );
+    }
 
     #[test]
     fn pedestrian_models_keep_their_native_face_and_body_record_words() {
@@ -18293,10 +18436,34 @@ mod tests {
     }
 
     #[test]
-    fn complete_body_record_changes_only_after_the_previous_lend_is_released() {
-        assert!(body_record_can_change(None, 0x2000));
-        assert!(body_record_can_change(Some(0x2000), 0x2000));
-        assert!(!body_record_can_change(Some(0x2000), 0x3000));
+    fn live_complete_model_switches_keep_each_borrow_until_session_release() {
+        let lends = vec![
+            BodyLend {
+                record: 0x2000,
+                original: vec![(0x170, 0x1111)],
+            },
+            BodyLend {
+                record: 0x3000,
+                original: vec![(0x170, 0x2222)],
+            },
+        ];
+        assert!(body_lend_has_record(&lends, 0x2000));
+        assert!(body_lend_has_record(&lends, 0x3000));
+
+        let (kept, restoring) = partition_body_lends_for_restore(lends, Some(0x3000));
+        assert_eq!(
+            kept.iter().map(|lend| lend.record).collect::<Vec<_>>(),
+            vec![0x3000]
+        );
+        assert_eq!(
+            restoring.iter().map(|lend| lend.record).collect::<Vec<_>>(),
+            vec![0x2000]
+        );
+
+        let (kept, restoring) = partition_body_lends_for_restore(restoring, None);
+        assert!(kept.is_empty());
+        assert_eq!(restoring.len(), 1);
+        assert_eq!(restoring[0].record, 0x2000);
     }
 
     #[test]

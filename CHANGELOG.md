@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.60 — Fast, validated hot clothing switching
+
+- Ignore the native composer's persistent shared outfit base layer (`0x283dec85`) when validating
+  a clothing toggle. The composer legitimately retains this layer even when the target outfit does
+  not list it; the old exact comparison treated a valid switch as missing appearance and retried
+  indefinitely.
+- Use the normalized garment-set comparison for native-look caching, saved-outfit cache validation
+  and both sides of the clothing toggle, so switching back to model-native clothes applies instead
+  of waiting for a later model rebuild.
+- While the wardrobe panel is open, pre-compose the exact next clothing-toggle target in the
+  background. The first click can reuse the prepared composer record instead of waiting for a new
+  outfit record to register after the click.
+
+## 0.1.59 — Safe multi-record complete-model hot switching
+
+- Allow one live session to retain several borrowed character records. Switching from Mandy to
+  Vicki/Bailey/custom now writes and builds the new selected record immediately instead of
+  postponing it until the next save load or cutscene.
+- Never restore an older borrowed record while its complete-body ped may still be alive. Previous
+  records remain intact until a session boundary, preventing the Mandy-to-Vicki live-switch crash
+  that originally caused complete-model switches to be deferred.
+- Reuse an existing borrow when switching back to a previously selected model, preserving the
+  original restoration table captured on the first borrow instead of reading already-lent values.
+- Restore every inactive borrowed record at a new session boundary while keeping only the selected
+  model's current borrow.
+- Make the preview-confirm action apply the confirmed fixed model immediately, and remove UI text
+  that incorrectly required a save reload after switching models.
+
 ## 0.1.58 — Exact source Look readiness before composition
 
 - Add a C++ exact-look residency query that resolves the selected model, Outfit hash and 16-byte
