@@ -9,6 +9,7 @@ param(
     [string]$DllPath = "",
     [string]$PdbPath = "",
     [string]$ScriptPath = "",
+    [string]$VoiceScriptPath = "",
 
     [int]$TimeoutMinutes = 60
 )
@@ -62,6 +63,7 @@ while ((Get-Date) -lt $deadline) {
             if ($DllPath) { $installArgs.DllPath = $DllPath }
             if ($PdbPath) { $installArgs.PdbPath = $PdbPath }
             if ($ScriptPath) { $installArgs.ScriptPath = $ScriptPath }
+            if ($VoiceScriptPath) { $installArgs.VoiceScriptPath = $VoiceScriptPath }
             & $InstallerPath @installArgs
             $cacheNote = if ($existingCache.Count -gt 0) {
                 "; old cache archived in $cacheBackup"

@@ -66,6 +66,25 @@ const DEFAULT_LOOK: usize = 0x05b5_6080;
 const LOAD_LOOK: usize = 0x05ba_fa20;
 const OUTFIT_RECORD_OF: usize = 0x0277_8940;
 const DRESS: usize = 0x019e_4e60;
+/// Native script handlers for the two presentation fields used by every action-point
+/// interaction. They receive the game VM's native argument frame in `rcx`.
+const SET_ACTION_POINT_APPEARANCE: usize = 0x0450_7350;
+const SET_ACTION_POINT_CHARACTER_VOICE: usize = 0x0450_73a0;
+const ACTION_POINT_SETTER_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28];
+const SET_ACTION_POINT_CONTEXT_NAME: usize = 0x0450_73f0;
+const ACTION_POINT_CONTEXT_NAME_PROLOGUE: [u8; 5] = [0x56, 0x48, 0x83, 0xEC, 0x30];
+const SET_ACTION_POINT_DIALOGUE_CONTEXT: usize = 0x0450_74b0;
+const CLEAR_ACTION_POINT_DIALOGUE_CONTEXT: usize = 0x044f_d360;
+const ACTION_POINT_CLEAR_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28];
+const GET_ENTITY_MODEL_SITE: usize = 0x03c0_a48e;
+const GET_ENTITY_MODEL_INNER: usize = 0x00c5_1630;
+const IS_PED_MODEL_SITE: usize = 0x04bd_11ec;
+const IS_PED_MODEL_INNER: usize = 0x04be_74d0;
+const RESOLVE_ENTITY_HANDLE_VALUE: usize = 0x008b_c570;
+const RESOLVE_ENTITY_HANDLE: usize = 0x0437_2d0;
+const SCRIPT_STRING_CSTR: usize = 0x0205_5010;
+/// The internal playable-character lookup used by `PLAYER::_GET_PLAYER_CHARACTER_HASH`.
+const PLAYER_CHARACTER_HASH: usize = 0x020f_4d80;
 /// Where a model record keeps the hash its outfits are filed under.
 const RECORD_WARDROBE: usize = 0x21c;
 /// Model-record words read while a playable ped is constructed. `0x170` and `0x174` are the paired
@@ -118,6 +137,14 @@ const LUCIA_BODY: [u32; 28] = [
 ];
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static INTERACTIVE_ACTION_POINT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ACTION_POINT_NAME_SCOPE: AtomicBool = AtomicBool::new(false);
+static ACTION_POINT_DIALOGUE_SCOPE: AtomicBool = AtomicBool::new(false);
+static ACTION_POINT_CONTEXT_NAME_LOGGED: AtomicU64 = AtomicU64::new(0);
+static ACTION_POINT_CONTEXT_NAME_FAILED: AtomicBool = AtomicBool::new(false);
+static ACTION_POINT_DIALOGUE_LOGGED: AtomicU64 = AtomicU64::new(0);
+static ACTION_POINT_PRESENTATION_CALLS: AtomicU64 = AtomicU64::new(0);
+static INTERACTIVE_ACTION_POINT_ALIAS_LOGGED: AtomicU64 = AtomicU64::new(0);
 static NAKED_ANATOMY_MODEL_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static NAKED_LOWER_TAG_HELD: AtomicBool = AtomicBool::new(false);
 static WEARS_SAID: AtomicU64 = AtomicU64::new(0);
@@ -144,7 +171,9 @@ const WARDROBE_REQUEST_SETTLE_DELAY: std::time::Duration = std::time::Duration::
 /// emit its terminal record several seconds after the click. Bind one click to the live candidate
 /// for this bounded window so a normal pause in the wardrobe does not make Apply appear ignored.
 const WARDROBE_CONFIRM_LEAD: std::time::Duration = std::time::Duration::from_secs(15);
-const WARDROBE_CONFIRM_ECHO_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+/// A real frontend Apply can reach our monitor before the game's matching look record. Two seconds
+/// covers delayed wardrobe/salon records while still rejecting clicks from an earlier selection.
+const WARDROBE_CONFIRM_ECHO_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// One-item accessory changes and full outfits use the same bounded native wardrobe transaction.
 /// Keeping one window for both avoids a timing gap where the input monitor captures Apply but the
 /// deferred preview worker does not recognize that same click.
@@ -1909,6 +1938,23 @@ fn keeps_mandy_source_beauty(character_id: &str, custom_model: Option<usize>) ->
     character_id == "mandy" && custom_model.is_none()
 }
 
+/// Fixed Mandy/Vicki and saved custom slots must use the same live-composed path on Lucia's
+/// playable ped. The older "body: theirs" record borrow changes the live ped into an NPC model,
+/// so native wardrobe/salon records arrive as complete fixed-model looks and action-point event
+/// scripts no longer see the playable identity they expect.
+fn fixed_model_uses_live_composition(character_id: &str) -> bool {
+    matches!(character_id, "mandy" | "vicki")
+}
+
+fn uses_live_composed_startup(
+    lead: usize,
+    character_id: &str,
+    custom_model: bool,
+    restore: bool,
+) -> bool {
+    lead == 0 && !restore && (custom_model || fixed_model_uses_live_composition(character_id))
+}
+
 /// The legacy model path rebuilds the selected model from its native look. When an explicit live
 /// model transaction is already queued, running both paths in the same tick races its pending
 /// outfit commit and can publish the previous model instead. A live request stays authoritative
@@ -2201,6 +2247,42 @@ fn raw_wardrobe_layers(
         clothing,
         appearance,
     }
+}
+
+fn startup_original_outfit_from_pieces(
+    filed: u32,
+    pieces: &[(u32, u32)],
+) -> Option<settings::SavedOutfit> {
+    if filed == 0 {
+        return None;
+    }
+    let clothing = raw_wardrobe_layers(pieces, &[]).clothing;
+    (!clothing.is_empty()).then_some(settings::SavedOutfit {
+        filed,
+        pieces: clothing,
+    })
+}
+
+/// Recover an original-outfit migration without ever treating a serialized Mandy/model look as
+/// the player's native clothes. A genuine Lucia-body save wins; otherwise an existing legacy
+/// `lucia_default_outfit` is promoted. The boolean is true for that legacy migration.
+fn startup_original_backup_candidate(
+    incoming_filed: u32,
+    pieces: &[(u32, u32)],
+    legacy_default: Option<settings::SavedOutfit>,
+) -> Option<(settings::SavedOutfit, bool)> {
+    if lucias_body(pieces) {
+        if let Some(native) = startup_original_outfit_from_pieces(incoming_filed, pieces) {
+            return Some((native, false));
+        }
+    }
+    legacy_default
+        .filter(|outfit| outfit.filed != 0 && !outfit.pieces.is_empty())
+        .map(|outfit| (outfit, true))
+}
+
+fn startup_original_probe_allowed(local_request: bool, one_piece: bool) -> bool {
+    !local_request && !one_piece
 }
 
 fn raw_layers_subset(left: &RawWardrobeLayers, right: &RawWardrobeLayers) -> bool {
@@ -3046,12 +3128,52 @@ fn player_appearance_baseline(pieces: &[(u32, u32)], selected_model: &str) -> Pi
 fn wants_slot(part: ClothingPart, slot: clothing::Slot) -> bool {
     match part {
         ClothingPart::Whole => true,
-        ClothingPart::Top => matches!(slot, clothing::Slot::Top | clothing::Slot::Outer),
+        ClothingPart::Top => slot == clothing::Slot::Top,
+        ClothingPart::Outer => slot == clothing::Slot::Outer,
         ClothingPart::Bottom => slot == clothing::Slot::Bottom,
         ClothingPart::Feet => slot == clothing::Slot::Feet,
         ClothingPart::Socks => slot == clothing::Slot::Socks,
         ClothingPart::Full => slot == clothing::Slot::Full,
     }
+}
+
+/// A one-piece garment occupies both the upper and lower body. When a player switches between
+/// separate pieces and a full-body item, remove the conflicting side of the old layout while
+/// preserving independent layers such as outerwear, shoes and socks.
+fn replaces_current_slot(part: ClothingPart, slot: clothing::Slot) -> bool {
+    match part {
+        ClothingPart::Whole => true,
+        ClothingPart::Top => matches!(slot, clothing::Slot::Top | clothing::Slot::Full),
+        ClothingPart::Outer => slot == clothing::Slot::Outer,
+        ClothingPart::Bottom => matches!(slot, clothing::Slot::Bottom | clothing::Slot::Full),
+        ClothingPart::Feet => slot == clothing::Slot::Feet,
+        ClothingPart::Socks => slot == clothing::Slot::Socks,
+        ClothingPart::Full => {
+            matches!(
+                slot,
+                clothing::Slot::Top | clothing::Slot::Bottom | clothing::Slot::Full
+            )
+        }
+    }
+}
+
+/// Whether one catalogue outfit contains a real garment for the requested component slot.
+/// This is used by the Mix & Match page before a click is published, so a missing part can never
+/// enter the composition pipeline or replace an unrelated piece of the current outfit.
+pub(crate) fn guest_outfit_has_part(slot: usize, part: ClothingPart) -> bool {
+    let Some(outfit) = crate::overlay::guest_outfit(slot) else {
+        return false;
+    };
+    let Some(pieces) = crate::catalog::pieces(outfit.source_key, outfit.source_look) else {
+        return false;
+    };
+    pieces.iter().any(|(component, _)| {
+        if part == ClothingPart::Whole {
+            is_guest_garment(*component)
+        } else {
+            clothing::slot(*component).is_some_and(|slot| wants_slot(part, slot))
+        }
+    })
 }
 
 /// The detailed tables describe the slot of most garments used by the catalogue. Z-ROX also
@@ -3132,7 +3254,7 @@ fn combine_guest_clothing(
         .iter()
         .filter(|(component, _)| {
             is_guest_garment(*component)
-                && clothing::slot(*component).is_none_or(|slot| !wants_slot(part, slot))
+                && clothing::slot(*component).is_none_or(|slot| !replaces_current_slot(part, slot))
         })
         .copied()
         .collect();
@@ -3976,8 +4098,14 @@ fn body_lend_offsets(character: &str) -> Vec<usize> {
 /// At a new session boundary the previous complete-body peds are gone, so every borrowed record
 /// except the model selected for this session can be restored without touching a live ped.
 fn settle_body_lend_for_session(lead: &Lead) {
+    let character = settings::character(lead.index);
     let key = settings::character(lead.index).key;
-    let target = if settings::body_theirs(lead.index)
+    let target = if !uses_live_composed_startup(
+        lead.index,
+        character.id,
+        settings::custom_model().is_some(),
+        settings::restore(),
+    ) && settings::body_theirs(lead.index)
         && (lead.index != 0 || settings::custom_model().is_none())
         && !settings::restore()
         && key != 0
@@ -4203,6 +4331,11 @@ pub struct Lead {
     /// put on. It is separate from `naked_back`, so using `=` inside a Mandy preset cannot
     /// overwrite the outfit F8 is meant to restore.
     user_back: Mutex<Option<Box<[u8; 16]>>>,
+    /// One-shot new-world protection. The game can save the appearance currently placed on the
+    /// ped, including a panel/model look. On the first authoritative load request, replace that
+    /// serialized clothing with the separate native-outfit backup so reloading cannot erase the
+    /// player's original game clothes.
+    startup_original_outfit_pending: AtomicBool,
     /// Garments visibly worn immediately before a live model switch. This is intentionally
     /// session-only: it preserves the player's current original outfit across a model rebuild
     /// without ever letting the persisted panel default override a save's native clothes.
@@ -4375,6 +4508,7 @@ impl Lead {
             naked_retry: AtomicUsize::new(0),
             naked_back: Mutex::new(None),
             user_back: Mutex::new(None),
+            startup_original_outfit_pending: AtomicBool::new(false),
             model_switch_outfit: Mutex::new(None),
             original_panel_outfit: Mutex::new(None),
             using_panel_outfit: AtomicBool::new(false),
@@ -5278,8 +5412,10 @@ impl Lead {
         let outfit_generation = self.outfit_generation_now();
         let expected_ped = verified_player.unwrap_or(0) as usize;
         let outcome = if expected_ped == 0 {
-            crate::native_loader::cancel_all_retries();
-            crate::native_loader::RetryPoll::Superseded
+            // Ownership can be unresolved for a frame while the game swaps the local ped record.
+            // Keep the copied job alive and let a later poll validate the exact captured ped and
+            // generation. Cancelling here silently dropped otherwise valid wardrobe applies.
+            crate::native_loader::RetryPoll::Pending { attempts: 0 }
         } else {
             self.applying_look.store(true, Relaxed);
             let outcome =
@@ -7321,7 +7457,7 @@ impl Lead {
                             }
                             crate::overlay::finish_progress("服装已应用");
                             if confirmed_by_wear {
-                                self.remember_confirmed_game_outfit(
+                                self.remember_protected_original_outfit(
                                     pending.filed,
                                     &requested_layers.clothing,
                                 );
@@ -7416,7 +7552,10 @@ impl Lead {
                     }
                 }
                 if confirmed_by_wear {
-                    self.remember_confirmed_game_outfit(pending.filed, &requested_layers.clothing);
+                    self.remember_protected_original_outfit(
+                        pending.filed,
+                        &requested_layers.clothing,
+                    );
                 }
                 if let Ok(mut state) = self.wardrobe_raw_state.lock() {
                     if state.entry.is_none() {
@@ -8571,6 +8710,110 @@ impl Lead {
         self.worn_with_debounce(appearance, true)
     }
 
+    /// The game serializes the appearance currently placed on the ped. A panel/model look can
+    /// therefore be written into the save and returned as the next session's "original" outfit.
+    /// On the first authority request of a session, rebuild the separate Mod-owned backup instead
+    /// and retry through the existing native-outfit queue until every resource is resident.
+    fn protect_startup_original_outfit(&self, appearance: u64) -> Option<u64> {
+        if self.index != 0 || !self.startup_original_outfit_pending.load(Relaxed) {
+            return None;
+        }
+        if settings::restore()
+            || settings::fixed_preset()
+            || !settings::lucia_clothes()
+            || settings::wardrobe(0) == Wardrobe::Off
+        {
+            self.startup_original_outfit_pending.store(false, Relaxed);
+            return None;
+        }
+        let Some(incoming_filed) = mem::u32(appearance as usize) else {
+            return None;
+        };
+        let saved = if let Some(saved) = settings::original_outfit() {
+            saved
+        } else {
+            let Some(pieces) = look_pieces(appearance) else {
+                return None;
+            };
+            let Some((candidate, migrated_legacy)) = startup_original_backup_candidate(
+                incoming_filed,
+                &pieces,
+                settings::default_outfit(),
+            ) else {
+                // It is a serialized mod/model outfit and there is no older native backup to
+                // migrate. Never poison the protection record with the selected model's clothes.
+                self.startup_original_outfit_pending.store(false, Relaxed);
+                say(format_args!(
+                    "{} startup: skipped a serialized model outfit as original clothing because no native backup was available",
+                    self.name
+                ));
+                return None;
+            };
+            if settings::remember_original_outfit_if_absent(candidate.clone()) {
+                say(format_args!(
+                    "{} startup: {} the protected original-outfit backup ({} components)",
+                    self.name,
+                    if migrated_legacy {
+                        "migrated the legacy default outfit into"
+                    } else {
+                        "seeded"
+                    },
+                    candidate.pieces.len()
+                ));
+            } else {
+                say(format_args!(
+                    "{} startup: could not save the protected original-outfit backup; leaving the raw outfit unchanged",
+                    self.name
+                ));
+                return None;
+            }
+            settings::original_outfit().unwrap_or(candidate)
+        };
+        if saved.pieces.is_empty() {
+            return None;
+        }
+        let _ = self.request_saved_outfit_source(
+            &saved.pieces,
+            self.model_generation_now(),
+            self.outfit_generation_now(),
+        );
+        let model_generation = self.model_generation_now();
+        let outfit_generation = self.outfit_generation_now();
+        let applied = self.clothes_merged_from_parts_for(
+            0,
+            saved.filed,
+            saved.pieces.clone(),
+            true,
+            true,
+            false,
+            model_generation,
+            outfit_generation,
+        );
+        let queued = self
+            .original_clothes_redo
+            .lock()
+            .is_ok_and(|pending| pending.is_some());
+        if applied.is_some() || queued {
+            self.startup_original_outfit_pending.store(false, Relaxed);
+            say(format_args!(
+                "{} startup: restored the protected original game clothes instead of the serialized panel/model outfit ({}; {} components)",
+                self.name,
+                if applied.is_some() { "applied now" } else { "queued for resource retry" },
+                saved.pieces.len()
+            ));
+        }
+        applied
+            .map(|look| look as u64)
+            .or_else(|| {
+                let current = self.merge_current.load(Relaxed);
+                (current != 0).then_some(current as u64)
+            })
+            .or_else(|| {
+                let own = self.own_look.load(Relaxed);
+                (own != 0).then_some(own as u64)
+            })
+    }
+
     fn worn_with_debounce(&self, appearance: u64, local_request: bool) -> Option<u64> {
         if appearance < 0x1_0000 {
             return None;
@@ -8578,6 +8821,19 @@ impl Lead {
         let filed = mem::u32(appearance as usize + 4)?;
         let kind = mem::u8(appearance as usize + 8).unwrap_or(0) & 0xf;
         let composed = kind == 3;
+        let asked = mem::u64(appearance as usize);
+        let request_key = asked.unwrap_or(0);
+        let one_piece = mem::u8(appearance as usize + 8).is_some_and(|k| k & 0xf == 1);
+
+        // The save's first authoritative outfit can arrive while `wearing()` is still false,
+        // before the selected complete model has been published. Protect/capture it before the
+        // "not wearing" branch; otherwise the raw save outfit is skipped, the backup stays off,
+        // and a later rebuild shows the selected model's built-in clothes instead.
+        if startup_original_probe_allowed(local_request, one_piece) {
+            if let Some(look) = self.protect_startup_original_outfit(appearance) {
+                return Some(look);
+            }
+        }
         if !self.wearing() {
             // The way back. Lucia's: a composed outfit that holds none of her own body (made
             // while she wore another character) is replaced by her own default look.
@@ -8635,9 +8891,6 @@ impl Lead {
         {
             return None;
         }
-        let asked = mem::u64(appearance as usize);
-        let request_key = asked.unwrap_or(0);
-        let one_piece = mem::u8(appearance as usize + 8).is_some_and(|k| k & 0xf == 1);
         // "Naked" has priority over a selected Mandy/wardrobe preset. Otherwise the game's next
         // outfit request immediately overwrites the successful naked look with that preset.
         // Kind 1 (armour or another accessory added on top) is still left to the game.
@@ -11176,12 +11429,30 @@ impl Lead {
         }
     }
 
+    fn remember_protected_original_outfit(&self, filed: u32, clothing: &[(u32, u32)]) {
+        self.remember_confirmed_game_outfit(filed, clothing);
+        if self.index != 0 || clothing.is_empty() || settings::fixed_preset() {
+            return;
+        }
+        let outfit = settings::SavedOutfit {
+            filed,
+            pieces: clothing.to_vec(),
+        };
+        if !settings::remember_original_outfit(outfit) {
+            say(format_args!(
+                "{} wears: could not persist the protected native outfit; current clothing was not changed",
+                self.name
+            ));
+        }
+    }
+
     fn capture_original_before_panel_preset(&self) {
         if self.index != 0 || settings::fixed_preset() || self.using_panel_outfit.load(Relaxed) {
             return;
         }
         if let Ok(saved) = self.current_default_outfit() {
-            self.remember_confirmed_game_outfit(saved.filed, &saved.pieces);
+            self.startup_original_outfit_pending.store(false, Relaxed);
+            self.remember_protected_original_outfit(saved.filed, &saved.pieces);
         }
     }
 
@@ -11641,7 +11912,14 @@ impl Lead {
         }
         if let Ok(outfit) = self.current_default_outfit() {
             if !clothing_part(&outfit.pieces, ClothingPart::Whole).is_empty() {
-                *saved = Some(outfit);
+                let protect = !self.startup_original_outfit_pending.load(Relaxed)
+                    && !settings::fixed_preset()
+                    && !self.using_panel_outfit.load(Relaxed);
+                *saved = Some(outfit.clone());
+                drop(saved);
+                if protect {
+                    self.remember_protected_original_outfit(outfit.filed, &outfit.pieces);
+                }
             }
         }
     }
@@ -12141,7 +12419,19 @@ impl Lead {
         what: &str,
         validated_player: Option<u64>,
     ) -> Result<bool, String> {
-        self.capture_model_switch_outfit();
+        self.apply_full_look_live_inner(id, what, validated_player, true)
+    }
+
+    fn apply_full_look_live_inner(
+        &self,
+        id: &str,
+        what: &str,
+        validated_player: Option<u64>,
+        preserve_current_outfit: bool,
+    ) -> Result<bool, String> {
+        if preserve_current_outfit {
+            self.capture_model_switch_outfit();
+        }
         let request_model_generation = self.model_generation_now();
         let request_outfit_generation = self.outfit_generation_now();
         let request_is_current =
@@ -12252,6 +12542,29 @@ impl Lead {
             return Err("这个自定义模型槽还没有保存模型".into());
         }
         self.apply_full_look_live(id, "the saved custom model", validated_player)
+    }
+
+    /// User-requested repair path: release every Mod-owned composition/cache state and rebuild the
+    /// native Lucia model without preserving a panel/model-switch outfit. Saved presets and custom
+    /// slots stay on disk; only active runtime ownership is cleared.
+    fn restore_original_complete(&self, validated_player: Option<u64>) -> Result<bool, String> {
+        self.release_cached_model_states();
+        release_dynamic_model_cache();
+        self.clear_delayed_retries();
+        self.clear_preserved_outfit();
+        self.using_panel_outfit.store(false, Relaxed);
+        self.naked.store(false, Relaxed);
+        self.naked_look.store(0, Relaxed);
+        self.naked_retry.store(0, Relaxed);
+        if let Ok(mut original) = self.original_panel_outfit.lock() {
+            *original = None;
+        }
+        self.apply_full_look_live_inner(
+            "lucia",
+            "full restore to original Lucia",
+            validated_player,
+            false,
+        )
     }
 
     /// Rebuild a saved mod-side wardrobe outfit with the game's composer. The INI stores
@@ -12972,6 +13285,7 @@ impl Lead {
     /// runtime look pointers. This is the only path that must erase the successful result caches.
     fn reset_session_runtime(&self) {
         self.reset_character_runtime();
+        self.startup_original_outfit_pending.store(false, Relaxed);
         self.clear_preserved_outfit();
         self.using_panel_outfit.store(false, Relaxed);
         if let Ok(mut held) = self.original_panel_outfit.lock() {
@@ -13786,7 +14100,10 @@ impl Lead {
     /// throttled step. This keeps the single-slot Lua bridge from being overwritten while moving
     /// the expensive first stream request ahead of the user's apply click.
     fn prefetch_panel_resources(&self) {
-        if self.index != 0 || !crate::overlay::is_open() || crate::overlay::is_player_outfits_tab()
+        if self.index != 0
+            || !crate::overlay::is_open()
+            || crate::overlay::is_player_outfits_tab()
+            || crate::overlay::is_profiles_tab()
         {
             return;
         }
@@ -13799,24 +14116,24 @@ impl Lead {
             }
             return;
         }
-        let (start, end) = crate::overlay::visible_slot_bounds();
+        let visible = crate::overlay::visible_wardrobe_slots();
         if let Some(slot) = crate::overlay::hovered_outfit_slot() {
             self.prefetch_wardrobe_slot(slot, true);
         }
         let selected = crate::overlay::selected_slot();
-        if (start..end).contains(&selected) {
+        if visible.contains(&selected) {
             self.prefetch_wardrobe_slot(selected, true);
         }
-        if start < end {
-            let anchor = if (start..end).contains(&selected) {
+        if !visible.is_empty() {
+            let anchor = if visible.contains(&selected) {
                 selected
             } else {
-                start
+                visible[0]
             };
             const WINDOW: [isize; 4] = [0, 1, -1, 2];
             let cursor = self.prefetch_cursor.load(Relaxed) % WINDOW.len();
             let slot = (anchor as isize + WINDOW[cursor]) as usize;
-            if (start..end).contains(&slot) && self.prefetch_wardrobe_slot(slot, false) {
+            if visible.contains(&slot) && self.prefetch_wardrobe_slot(slot, false) {
                 self.prefetch_cursor.fetch_add(1, Relaxed);
             }
         }
@@ -14134,6 +14451,7 @@ impl Lead {
             ClothingPart::Feet => 4,
             ClothingPart::Socks => 5,
             ClothingPart::Full => 6,
+            ClothingPart::Outer => 7,
         };
         let source_version =
             outfit.source_key ^ ((outfit.source_look as u64 + 1) << 32) ^ (part_tag << 56);
@@ -14594,6 +14912,7 @@ impl Lead {
         let key = settings::character(self.index).key;
         settings::body_theirs(self.index)
             && (self.index != 0 || settings::custom_model().is_none())
+            && !fixed_model_uses_live_composition(settings::character(self.index).id)
             && !roster::uses_catalog_identity(settings::character(self.index).id)
             && key != 0
             // Never the other lead's model: a ped of it is that lead's.
@@ -15521,6 +15840,14 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
     if IN_TICK.load(Relaxed) {
         return;
     }
+    INTERACTIVE_ACTION_POINT_ACTIVE.store(false, Relaxed);
+    ACTION_POINT_NAME_SCOPE.store(false, Relaxed);
+    ACTION_POINT_DIALOGUE_SCOPE.store(false, Relaxed);
+    ACTION_POINT_CONTEXT_NAME_LOGGED.store(0, Relaxed);
+    ACTION_POINT_CONTEXT_NAME_FAILED.store(false, Relaxed);
+    ACTION_POINT_DIALOGUE_LOGGED.store(0, Relaxed);
+    ACTION_POINT_PRESENTATION_CALLS.store(0, Relaxed);
+    INTERACTIVE_ACTION_POINT_ALIAS_LOGGED.store(0, Relaxed);
     // The old session's world and every preview entity in it are already gone. The VISE script
     // notices the missing entity on its next tick and drops the stale handle.
     PREVIEW_CONFIRMABLE.store(false, Relaxed);
@@ -15536,9 +15863,21 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
         // Runtime composed looks do not survive a game session. Clear the old model's layers
         // before the new session asks for looks, so a Vicki outfit can never become Lucia's base.
         lead.reset_session_runtime();
-        if (lead.index == 0 && settings::custom_model().is_some())
-            || photos::slot(settings::character(lead.index).id).is_some()
-        {
+        let selected_id = settings::character(lead.index).id;
+        let live_startup = uses_live_composed_startup(
+            lead.index,
+            selected_id,
+            settings::custom_model().is_some(),
+            settings::restore(),
+        );
+        if live_startup && settings::custom_model().is_none() {
+            // Fixed Mandy must not fall through to the legacy body-lend path on BUILD_PED.
+            lead.set_live_model_target(selected_id);
+        }
+        if lead.index == 0 && !settings::restore() {
+            lead.startup_original_outfit_pending.store(true, Relaxed);
+        }
+        if live_startup || photos::slot(settings::character(lead.index).id).is_some() {
             lead.other.store(0, Relaxed);
             lead.other_number.store(NO_MODEL as usize, Relaxed);
             lead.other_record.store(0, Relaxed);
@@ -15603,8 +15942,7 @@ unsafe extern "C" fn create_entered(_regs: *mut Regs) {
         lead.clear_wardrobe_retry();
         lead.startup_default_pending.store(false, Relaxed);
         let startup_wardrobe = lead_owns_lucia_outfit_state(lead.index)
-            && (settings::wardrobe_preset()
-                || (settings::custom_model().is_some() && !settings::restore()));
+            && (settings::wardrobe_preset() || live_startup);
         if startup_wardrobe {
             if startup_model_needs_settle(
                 lead.index,
@@ -15679,7 +16017,7 @@ fn startup_model_needs_settle(
     if restore || lead != 0 || (selected_key == 0 && !custom_model) {
         return false;
     }
-    wardrobe_preset || custom_model
+    wardrobe_preset || custom_model || selected_key != 0
 }
 
 fn supersedes_pending_transition(action: crate::overlay::PanelAction) -> bool {
@@ -15698,6 +16036,7 @@ fn supersedes_pending_transition(action: crate::overlay::PanelAction) -> bool {
             | A::ConfirmPhoto(_)
             | A::DeletePhoto(_)
             | A::ConfirmPreview
+            | A::RestoreOriginal
     )
 }
 
@@ -15714,6 +16053,8 @@ fn panel_action_allowed_during_model_transition(action: crate::overlay::PanelAct
             | A::ConfirmPhoto(_)
             | A::ConfirmPreview
             | A::CancelPreview
+            | A::RestoreOriginal
+            | A::ExportDiagnostics
     )
 }
 
@@ -16333,6 +16674,68 @@ fn preset_keys(lead: &Lead) {
             }
             crate::overlay::set_open(false);
         }
+        crate::overlay::PanelAction::RestoreOriginal => {
+            crate::overlay::set_open(false);
+            if !settings::select_character(0, "lucia") {
+                crate::overlay::cancel_progress();
+                crate::overlay::set_status(
+                    "完整恢复失败：无法写入原版露西亚设置，当前状态未继续改动",
+                );
+                return;
+            }
+            crate::overlay::update_progress(22, "正在释放模型与服装缓存");
+            match lead.restore_original_complete(Some(local_player())) {
+                Ok(true) => {
+                    crate::overlay::finish_progress("已完整恢复原版露西亚");
+                    crate::overlay::set_status(
+                        "已完整恢复原版露西亚模型、原版服装、发型、妆容与饰品；保存的预设和自定义槽未删除",
+                    );
+                    say(format_args!(
+                        "{} full restore: released Mod-owned runtime/model/composer caches and rebuilt native Lucia without preserving a panel outfit",
+                        lead.name
+                    ));
+                }
+                Ok(false) => {
+                    crate::overlay::update_progress(88, "正在等待游戏应用原版露西亚");
+                    crate::overlay::set_status(
+                        "缓存已释放，原版露西亚已合成，游戏正在自动应用到当前主角",
+                    );
+                }
+                Err(reason) => {
+                    let retrying = lead.schedule_live_model_retry(false);
+                    if retrying {
+                        crate::overlay::update_progress(38, "正在等待原版模型资源");
+                    } else {
+                        crate::overlay::cancel_progress();
+                    }
+                    crate::overlay::set_status(if retrying {
+                        format!("已清理缓存，正在重试恢复原版露西亚：{reason}")
+                    } else {
+                        format!("已清理缓存，但原版露西亚暂时未能应用：{reason}")
+                    });
+                }
+            }
+        }
+        crate::overlay::PanelAction::ExportDiagnostics => {
+            let summary = settings::diagnostic_summary();
+            match crate::diagnostics::export(&summary) {
+                Ok(path) => {
+                    let leaf = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "diagnostic report".to_owned());
+                    crate::overlay::set_status(format!("诊断日志已导出：{leaf}"));
+                    say(format_args!(
+                        "diagnostics: exported report to {}",
+                        path.display()
+                    ));
+                }
+                Err(reason) => {
+                    crate::overlay::set_status(format!("诊断日志导出失败：{reason}"));
+                    say(format_args!("diagnostics: export failed: {reason}"));
+                }
+            }
+        }
         crate::overlay::PanelAction::Close => crate::overlay::set_open(false),
         crate::overlay::PanelAction::OpenPlayerOutfits => {}
         crate::overlay::PanelAction::SelectMandy
@@ -16803,7 +17206,12 @@ fn sdl3_gamepad_apply_down() -> bool {
 fn poll_sdl_wardrobe_confirm(active_local: Option<usize>) {
     let down = sdl3_gamepad_apply_down();
     let previous = SDL_GAMEPAD_APPLY_DOWN.swap(down, Relaxed);
-    if down && !previous && active_local == Some(0) && !crate::overlay::is_open() {
+    let owner_allowed = match active_local {
+        Some(0) => true,
+        Some(_) => false,
+        None => LAST_CONFIRMED_LOCAL_OWNER.load(Relaxed) == 0,
+    };
+    if down && !previous && owner_allowed && !crate::overlay::is_open() {
         if !SDL_GAMEPAD_CONFIRM_LOGGED.swap(true, Relaxed) {
             say(format_args!(
                 "native wardrobe Apply input captured from SDL3 gamepad"
@@ -17147,7 +17555,11 @@ unsafe extern "C" fn tick(_regs: *mut Regs) {
         // and ask again shortly; never rebuild it or report a failure on the first refusal.
         let current_generation = lead.model_generation_now();
         let current_outfit_generation = lead.outfit_generation_now();
-        let native_retry_handled = lead.service_native_retry(current_verified_lucia_player());
+        let native_player = current_verified_lucia_player().or_else(|| {
+            let local = local_player();
+            (lead.index == 0 && local != 0).then_some(local)
+        });
+        let native_retry_handled = lead.service_native_retry(native_player);
         let applied_look = lead.merge_current.load(Relaxed);
         let due = if native_retry_handled {
             None
@@ -17495,6 +17907,312 @@ unsafe extern "C" fn tick(_regs: *mut Regs) {
     IN_TICK.store(false, Relaxed);
 }
 
+fn current_playable_identity() -> Option<u32> {
+    let base = BASE.load(Relaxed);
+    if base == 0 {
+        return None;
+    }
+    // SAFETY: this is the verified internal lookup behind PLAYER::_GET_PLAYER_CHARACTER_HASH.
+    // The game runs the hook on its own script thread, where the lookup is safe to call.
+    let lookup: unsafe extern "C" fn(u8) -> i32 =
+        unsafe { std::mem::transmute(base + PLAYER_CHARACTER_HASH) };
+    // SAFETY: the function takes one byte-sized player index and returns the playable hash.
+    let identity = unsafe { lookup(0) } as u32;
+    (identity == LEAD_IDENTITY[0] || identity == LEAD_IDENTITY[1]).then_some(identity)
+}
+
+fn playable_model_key(identity: u32) -> Option<u64> {
+    match identity {
+        id if id == LEAD_IDENTITY[0] => Some(LUCIA_KEY),
+        id if id == LEAD_IDENTITY[1] => Some(JASON_KEY),
+        _ => None,
+    }
+}
+
+fn requested_model_matches_key(requested: u64, model_key: u64) -> bool {
+    requested == model_key || requested as u32 == model_key as u32
+}
+
+unsafe fn native_arguments(regs: *mut Regs) -> Option<usize> {
+    if regs.is_null() {
+        return None;
+    }
+    // SAFETY: `regs` is the hook thunk's private saved-register block for this call.
+    let context = unsafe { (*regs).rcx } as usize;
+    mem::u64(context).and_then(|value| usize::try_from(value).ok())
+}
+
+fn resolve_entity_handle_value(handle: u32) -> u64 {
+    let base = BASE.load(Relaxed);
+    if base == 0 || handle <= 1 {
+        return 0;
+    }
+    // SAFETY: this is the game's own entity-handle resolver used by its action-point handlers.
+    let resolver: unsafe extern "C" fn(u32) -> u64 =
+        unsafe { std::mem::transmute(base + RESOLVE_ENTITY_HANDLE_VALUE) };
+    // SAFETY: the handle comes from the live native argument frame on this script thread.
+    unsafe { resolver(handle) }
+}
+
+/// Observe the game's own action-point appearance/voice binding without overwriting the
+/// event-supplied presentation hashes. The first native argument is a Ped handle, not a player
+/// number; resolving it is required before matching the local player.
+unsafe fn observe_action_point_presentation(regs: *mut Regs, kind: &str) {
+    let Some(arguments) = (unsafe { native_arguments(regs) }) else {
+        return;
+    };
+    let Some(ped_handle) = mem::u32(arguments) else {
+        return;
+    };
+    let Some(requested_slot) = arguments.checked_add(8) else {
+        return;
+    };
+    let Some(requested) = mem::u32(requested_slot) else {
+        return;
+    };
+    let ped = resolve_entity_handle_value(ped_handle);
+    let local = local_player();
+    let is_local = ped != 0 && local != 0 && ped == local;
+    let identity = current_playable_identity().unwrap_or(0);
+    let call = ACTION_POINT_PRESENTATION_CALLS.fetch_add(1, Relaxed) + 1;
+    if call <= 32 || (is_local && call % 256 == 0) {
+        say(format_args!(
+            "action-point {kind} observed #{call}: ped_handle=0x{ped_handle:08X} resolved=0x{ped:X} local=0x{local:X} is_local={is_local} requested=0x{requested:08X} playable=0x{identity:08X}"
+        ));
+    }
+}
+
+unsafe extern "C" fn action_point_appearance_entered(regs: *mut Regs) {
+    unsafe { observe_action_point_presentation(regs, "appearance") };
+}
+
+unsafe extern "C" fn action_point_voice_entered(regs: *mut Regs) {
+    unsafe { observe_action_point_presentation(regs, "voice") };
+}
+
+fn is_interactive_action_point_context(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase();
+    [
+        "interactiveevents",
+        "conveniencestorerobberybanana",
+        "cashierrobberyreactionholdgun",
+        "vanloadrobbery",
+        "watercraftdog",
+        "emergencyvehicle",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+fn is_interactive_action_point_context_hash(hash: u32) -> bool {
+    [
+        0x180e_fb62,
+        0x6032_7d39,
+        0xe5fa_872f,
+        0xffd1_ceec,
+        0xf4ba_4a14,
+        0xd4bf_f336,
+        0x0f5c_9e16,
+        0x197b_e5d6,
+        0x3fed_89ad,
+        0x9549_4ba0,
+        0x99fd_2cab,
+        0x9ba2_bcca,
+        0x9f69_fd50,
+        0xaf2b_d0bf,
+        0xec7d_cf63,
+    ]
+    .contains(&hash)
+}
+
+fn stable_text_tag(text: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if hash == 0 {
+        1
+    } else {
+        hash
+    }
+}
+
+fn publish_action_point_scope(
+    name_scope: Option<bool>,
+    dialogue_scope: Option<bool>,
+    trigger: &str,
+) {
+    if let Some(active) = name_scope {
+        ACTION_POINT_NAME_SCOPE.store(active, Relaxed);
+    }
+    if let Some(active) = dialogue_scope {
+        ACTION_POINT_DIALOGUE_SCOPE.store(active, Relaxed);
+    }
+    let active = ACTION_POINT_NAME_SCOPE.load(Relaxed) || ACTION_POINT_DIALOGUE_SCOPE.load(Relaxed);
+    let previous = INTERACTIVE_ACTION_POINT_ACTIVE.swap(active, Relaxed);
+    if active != previous {
+        if active {
+            INTERACTIVE_ACTION_POINT_ALIAS_LOGGED.store(0, Relaxed);
+        }
+        say(format_args!(
+            "interactive action-point model scope {} ({trigger})",
+            if active { "begins" } else { "ends" }
+        ));
+    }
+}
+
+fn read_c_string(address: usize, limit: usize) -> Option<String> {
+    let mut bytes = Vec::with_capacity(limit.min(128));
+    for offset in 0..limit {
+        let byte = mem::u8(address.checked_add(offset)?)?;
+        if byte == 0 {
+            break;
+        }
+        bytes.push(byte);
+    }
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn script_string_cstr(pointer: usize) -> usize {
+    let base = BASE.load(Relaxed);
+    if base == 0 || pointer < 0x1_0000 {
+        return 0;
+    }
+    // SAFETY: this is the exact game helper called by the verified native handler to turn the
+    // script string argument into its C-string character pointer.
+    let getter: unsafe extern "C" fn(usize) -> usize =
+        unsafe { std::mem::transmute(base + SCRIPT_STRING_CSTR) };
+    // SAFETY: `pointer` is the live script string argument supplied by the game's native VM.
+    unsafe { getter(pointer) }
+}
+
+unsafe extern "C" fn action_point_context_name_entered(regs: *mut Regs) {
+    let Some(arguments) = (unsafe { native_arguments(regs) }) else {
+        return;
+    };
+    let Some(name_slot) = arguments.checked_add(8) else {
+        return;
+    };
+    let Some(name_pointer) = mem::u64(name_slot).and_then(|value| usize::try_from(value).ok())
+    else {
+        return;
+    };
+    let text_pointer = script_string_cstr(name_pointer);
+    let Some(name) = read_c_string(text_pointer, 160) else {
+        ACTION_POINT_NAME_SCOPE.store(false, Relaxed);
+        publish_action_point_scope(None, None, "unreadable context name");
+        if !ACTION_POINT_CONTEXT_NAME_FAILED.swap(true, Relaxed) {
+            say(format_args!(
+                "action-point context name could not be read: script_string=0x{name_pointer:X}, c_string=0x{text_pointer:X}"
+            ));
+        }
+        return;
+    };
+    let name_tag = stable_text_tag(&name);
+    if ACTION_POINT_CONTEXT_NAME_LOGGED.swap(name_tag, Relaxed) != name_tag {
+        say(format_args!("action-point context name observed: {name}"));
+    }
+    let active = is_interactive_action_point_context(&name);
+    publish_action_point_scope(Some(active), None, &name);
+}
+
+unsafe extern "C" fn action_point_dialogue_context_entered(regs: *mut Regs) {
+    let Some(arguments) = (unsafe { native_arguments(regs) }) else {
+        return;
+    };
+    let Some(context_slot) = arguments.checked_add(8) else {
+        return;
+    };
+    let Some(context_hash) = mem::u32(context_slot) else {
+        return;
+    };
+    let tag = (1_u64 << 32) | u64::from(context_hash);
+    if ACTION_POINT_DIALOGUE_LOGGED.swap(tag, Relaxed) != tag {
+        say(format_args!(
+            "action-point dialogue context observed: 0x{context_hash:08X}"
+        ));
+    }
+    let active = is_interactive_action_point_context_hash(context_hash);
+    publish_action_point_scope(None, Some(active), "dialogue context");
+}
+
+unsafe extern "C" fn action_point_context_cleared(_regs: *mut Regs) {
+    ACTION_POINT_NAME_SCOPE.store(false, Relaxed);
+    ACTION_POINT_DIALOGUE_SCOPE.store(false, Relaxed);
+    publish_action_point_scope(None, None, "context cleared");
+}
+
+fn resolve_entity_handle(handle_pointer: usize) -> u64 {
+    let base = BASE.load(Relaxed);
+    if base == 0 || handle_pointer < 0x1_0000 {
+        return 0;
+    }
+    // SAFETY: this is the verified game function called by ENTITY::GET_ENTITY_MODEL's own native
+    // handler. The pointer is the live 16-byte handle buffer supplied on this script thread.
+    let resolver: unsafe extern "C" fn(usize) -> u64 =
+        unsafe { std::mem::transmute(base + RESOLVE_ENTITY_HANDLE) };
+    // SAFETY: `handle_pointer` belongs to the native handler's current stack frame.
+    unsafe { resolver(handle_pointer) }
+}
+
+unsafe extern "C" fn entity_model_query_entered(regs: *mut Regs) {
+    if regs.is_null() {
+        return;
+    }
+    // A zero value makes hook::redirect_call execute the original game function.
+    // SAFETY: `regs` is the hook thunk's saved-register block.
+    unsafe { (*regs).rax = 0 };
+    if !INTERACTIVE_ACTION_POINT_ACTIVE.load(Relaxed) {
+        return;
+    }
+    // SAFETY: `regs` is the hook thunk's saved-register block.
+    let handle_pointer = unsafe { (*regs).rcx } as usize;
+    let entity = resolve_entity_handle(handle_pointer);
+    let local = local_player();
+    if entity == 0 || local == 0 || entity != local {
+        return;
+    }
+    let Some(identity) = current_playable_identity() else {
+        return;
+    };
+    let Some(model_key) = playable_model_key(identity) else {
+        return;
+    };
+    // SAFETY: `regs` is the hook thunk's saved-register block.
+    unsafe { (*regs).rax = model_key };
+    if INTERACTIVE_ACTION_POINT_ALIAS_LOGGED.swap(model_key, Relaxed) != model_key {
+        say(format_args!(
+            "interactive action-point model query aliases local player to playable identity 0x{identity:08X}, model key 0x{model_key:016X}"
+        ));
+    }
+}
+
+unsafe extern "C" fn is_ped_model_query_entered(regs: *mut Regs) {
+    if regs.is_null() {
+        return;
+    }
+    // SAFETY: `regs` is the hook thunk's saved-register block.
+    unsafe { (*regs).rax = 0 };
+    if !INTERACTIVE_ACTION_POINT_ACTIVE.load(Relaxed) {
+        return;
+    }
+    // SAFETY: these are the native handler's verified arguments: ped pointer in RCX, model hash
+    // in RDX. The wrapper has already resolved the script handle before reaching this call site.
+    let (ped, requested_model) = unsafe { ((*regs).rcx, (*regs).rdx) };
+    let Some(identity) = current_playable_identity() else {
+        return;
+    };
+    let Some(model_key) = playable_model_key(identity) else {
+        return;
+    };
+    if !requested_model_matches_key(requested_model, model_key) || ped != local_player() {
+        return;
+    }
+    // SAFETY: `regs` is the hook thunk's saved-register block.
+    unsafe { (*regs).rax = 1 };
+}
+
 /// Places the hooks, all at once with the game's other threads held.
 pub fn install(base: usize) -> Result<(), String> {
     BASE.store(base, Relaxed);
@@ -17534,10 +18252,54 @@ pub fn install(base: usize) -> Result<(), String> {
             false,
             "every-frame hook",
         )?,
+        hook::hook_entry(
+            base + SET_ACTION_POINT_APPEARANCE,
+            &ACTION_POINT_SETTER_PROLOGUE,
+            action_point_appearance_entered,
+            "action-point appearance hook",
+        )?,
+        hook::hook_entry(
+            base + SET_ACTION_POINT_CHARACTER_VOICE,
+            &ACTION_POINT_SETTER_PROLOGUE,
+            action_point_voice_entered,
+            "action-point voice hook",
+        )?,
+        hook::hook_entry(
+            base + SET_ACTION_POINT_CONTEXT_NAME,
+            &ACTION_POINT_CONTEXT_NAME_PROLOGUE,
+            action_point_context_name_entered,
+            "action-point context-name hook",
+        )?,
+        hook::hook_entry(
+            base + SET_ACTION_POINT_DIALOGUE_CONTEXT,
+            &ACTION_POINT_SETTER_PROLOGUE,
+            action_point_dialogue_context_entered,
+            "action-point dialogue-context hook",
+        )?,
+        hook::hook_entry(
+            base + CLEAR_ACTION_POINT_DIALOGUE_CONTEXT,
+            &ACTION_POINT_CLEAR_PROLOGUE,
+            action_point_context_cleared,
+            "action-point context-end hook",
+        )?,
+        hook::redirect_call(
+            base + GET_ENTITY_MODEL_SITE,
+            base + GET_ENTITY_MODEL_INNER,
+            entity_model_query_entered,
+            true,
+            "interactive action-point entity-model query",
+        )?,
+        hook::redirect_call(
+            base + IS_PED_MODEL_SITE,
+            base + IS_PED_MODEL_INNER,
+            is_ped_model_query_entered,
+            true,
+            "interactive action-point ped-model query",
+        )?,
     ];
     hook::write_live(&patches)?;
     say(format_args!(
-        "{} hooks placed (dress, build, repeat filter, session, every frame)",
+        "{} hooks placed (dress, build, repeat filter, session, every frame, action-point appearance, action-point voice, context-name, dialogue-context, context-end, entity-model query, ped-model query)",
         patches.len()
     ));
     Ok(())
@@ -17557,8 +18319,27 @@ pub fn code_ready(base: usize) -> bool {
     check(APPLY_OUTFIT, &APPLY_OUTFIT_PROLOGUE)
         && check(BUILD_PED, &BUILD_PED_PROLOGUE)
         && check(CREATE_PLAYER, &CREATE_PLAYER_PROLOGUE)
+        && check(SET_ACTION_POINT_APPEARANCE, &ACTION_POINT_SETTER_PROLOGUE)
+        && check(
+            SET_ACTION_POINT_CHARACTER_VOICE,
+            &ACTION_POINT_SETTER_PROLOGUE,
+        )
+        && check(
+            SET_ACTION_POINT_CONTEXT_NAME,
+            &ACTION_POINT_CONTEXT_NAME_PROLOGUE,
+        )
+        && check(
+            SET_ACTION_POINT_DIALOGUE_CONTEXT,
+            &ACTION_POINT_SETTER_PROLOGUE,
+        )
+        && check(
+            CLEAR_ACTION_POINT_DIALOGUE_CONTEXT,
+            &ACTION_POINT_CLEAR_PROLOGUE,
+        )
         && call(WRAPPER_DRESS_SITE, APPLY_OUTFIT)
         && call(EVERY_FRAME_SITE, EVERY_FRAME_TARGET)
+        && call(GET_ENTITY_MODEL_SITE, GET_ENTITY_MODEL_INNER)
+        && call(IS_PED_MODEL_SITE, IS_PED_MODEL_INNER)
 }
 
 #[cfg(test)]
@@ -17569,31 +18350,36 @@ mod tests {
         combine_guest_appearance, combine_guest_appearance_for, combine_guest_clothing,
         composition_has_identity, composition_is_complete, composition_keeps_requested_hair,
         composition_preserves_hair_presence, destination_filed, filed_from_look_identity,
-        fixed_model_selection_is_already_visible, guest_anatomy, guest_beauty,
-        incoming_is_complete_selected_body, is_guest_brows, is_guest_garment, is_guest_hair,
-        is_guest_hair_accessory, is_guest_hair_color, is_guest_hair_style, is_guest_lashes,
-        is_lucia_body_identity, is_naked_anatomy, is_native_outfit_base_layer, is_shop_cosmetic,
-        keeps_mandy_source_beauty, known_complete_model_body, known_kind_one_component,
-        lead_custom_slot, lead_for_ped_record, lead_outfit_preset_state, lead_owns_active_local,
-        lead_owns_lucia_outfit_state, legacy_model_path_allowed, live_model_owner_matches,
-        merge_appearance_patch, merge_inherited_model_order, merge_kind_one_layer,
-        merge_lucia_clothes_appearance, merge_outfit_patch_layers, merge_signature,
-        missing_guest_coverage, mutable_outfit_snapshot, naked_anatomy_for_base,
-        naked_anatomy_is_present, native_look_matches, native_preset_slot_in, nonzero_look,
-        normalize_mandy_body, normalize_selected_body, original_outfit_fallback_appearance,
-        original_outfit_layers, outfit_delta, outfit_owned_appearance, outfit_patch_is_satisfied,
+        fixed_model_selection_is_already_visible, fixed_model_uses_live_composition, guest_anatomy,
+        guest_beauty, incoming_is_complete_selected_body, is_guest_brows, is_guest_garment,
+        is_guest_hair, is_guest_hair_accessory, is_guest_hair_color, is_guest_hair_style,
+        is_guest_lashes, is_interactive_action_point_context,
+        is_interactive_action_point_context_hash, is_lucia_body_identity, is_naked_anatomy,
+        is_native_outfit_base_layer, is_shop_cosmetic, keeps_mandy_source_beauty,
+        known_complete_model_body, known_kind_one_component, lead_custom_slot, lead_for_ped_record,
+        lead_outfit_preset_state, lead_owns_active_local, lead_owns_lucia_outfit_state,
+        legacy_model_path_allowed, live_model_owner_matches, merge_appearance_patch,
+        merge_inherited_model_order, merge_kind_one_layer, merge_lucia_clothes_appearance,
+        merge_outfit_patch_layers, merge_signature, missing_guest_coverage,
+        mutable_outfit_snapshot, naked_anatomy_for_base, naked_anatomy_is_present,
+        native_look_matches, native_preset_slot_in, nonzero_look, normalize_mandy_body,
+        normalize_selected_body, original_outfit_fallback_appearance, original_outfit_layers,
+        outfit_delta, outfit_owned_appearance, outfit_patch_is_satisfied,
         panel_action_allowed_during_model_transition, panel_open_owner_allowed,
         partition_body_lends_for_restore, patch_retry_owner_matches, pending_look_still_current,
-        pieces_have_complete_selected_model, plan_outfit_toggle, player_appearance_baseline,
-        raw_complete_record_decision, raw_wardrobe_layers, remaining_attempt_progress,
-        remember_outfit_snapshot, remove_patch_sources, required_outerwear_is_present,
+        pieces_have_complete_selected_model, plan_outfit_toggle, playable_model_key,
+        player_appearance_baseline, raw_complete_record_decision, raw_wardrobe_layers,
+        remaining_attempt_progress, remember_outfit_snapshot, remove_patch_sources,
+        requested_model_matches_key, required_outerwear_is_present,
         restore_previous_outfit_appearance, restored_player_appearance, row_body_identity,
         same_clothing_set, same_outfit_garments, saved_default_source_request,
         selected_model_identity_complete, selected_model_key, selected_model_needs_clothes_base,
         split_guest_layers, split_guest_layers_for, split_guest_layers_for_character,
         split_mandy_identity, split_requested_appearance, split_requested_appearance_for_character,
-        startup_model_needs_settle, startup_outfit_prefetch_applicable,
-        supersedes_pending_transition, transient_patch_may_persist_user_state,
+        startup_model_needs_settle, startup_original_backup_candidate,
+        startup_original_outfit_from_pieces, startup_original_probe_allowed,
+        startup_outfit_prefetch_applicable, supersedes_pending_transition,
+        transient_patch_may_persist_user_state, uses_live_composed_startup,
         wardrobe_confirm_matches, wardrobe_confirm_matches_with_lead,
         wardrobe_layers_hold_complete_outfit, wardrobe_layers_patch,
         wardrobe_pieces_are_strict_subset, wardrobe_raw_decision, wardrobe_raw_layers_decision,
@@ -17604,7 +18390,7 @@ mod tests {
         OutfitRuntimeCommit, PendingCommitRelation, PendingComposition, PendingOutfitCommit,
         Pieces, RawWardrobeLayers, ShopOutfitHistory, WardrobeRawDecision, BAILEY_KEY,
         CATALOG_HAIR_STYLES, GUEST_HAIR, GUEST_SOURCE_RETRIES, JASON_KEY, LOCAL_LOOK_REAPPLIES,
-        LOCAL_LOOK_SETTLE_DELAY, LUCIA_KEY, MANDY_KEY, MODEL_EYEWEAR, MODEL_FACECOVER,
+        LOCAL_LOOK_SETTLE_DELAY, LUCIA_BODY, LUCIA_KEY, MANDY_KEY, MODEL_EYEWEAR, MODEL_FACECOVER,
         MODEL_HEADWEAR, NAKED_ANATOMY_OWNER_MODELS, NAKED_LOWER_ANATOMY, NAKED_PLAIN_VARIANT,
         NAKED_PUBIC_HAIR, NAKED_SKIN_COLOUR, NAKED_UPPER_ANATOMY, NATIVE_OUTFIT_BASE_LAYERS,
         NPC_HAIR_STYLES, PERSISTENT_OUTFIT_BASE_LAYER, SHARED_BODY_SKIN_LAYER,
@@ -17616,6 +18402,40 @@ mod tests {
     use crate::settings;
     use crate::zrox;
     use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn action_point_model_alias_uses_the_complete_playable_model_key() {
+        assert_eq!(playable_model_key(0xd058_819f), Some(LUCIA_KEY));
+        assert_eq!(playable_model_key(0x072b_3ff4), Some(JASON_KEY));
+        assert_eq!(playable_model_key(0xb390_7738), None);
+        assert!(requested_model_matches_key(LUCIA_KEY, LUCIA_KEY));
+        assert!(requested_model_matches_key(
+            u64::from(LUCIA_KEY as u32),
+            LUCIA_KEY
+        ));
+        assert!(requested_model_matches_key(JASON_KEY, JASON_KEY));
+        assert!(!requested_model_matches_key(MANDY_KEY, LUCIA_KEY));
+    }
+
+    #[test]
+    fn only_psp_interactive_events_use_the_model_query_alias() {
+        assert!(is_interactive_action_point_context(
+            "PSP_InteractiveEvents_ConvenienceStoreRobberyBanana"
+        ));
+        assert!(is_interactive_action_point_context(
+            "psp_interactiveevents_cashierrobbery"
+        ));
+        assert!(is_interactive_action_point_context(
+            "ConvenienceStoreRobberyBanana"
+        ));
+        assert!(!is_interactive_action_point_context(
+            "PLAYER_ACTION_POINT_VENDING"
+        ));
+        assert!(!is_interactive_action_point_context(""));
+        assert!(is_interactive_action_point_context_hash(0xf4ba_4a14));
+        assert!(is_interactive_action_point_context_hash(0x6032_7d39));
+        assert!(!is_interactive_action_point_context_hash(0xfeed_face));
+    }
 
     #[test]
     fn outfit_toggle_ignores_the_native_composer_base_layer() {
@@ -18155,9 +18975,26 @@ mod tests {
     fn startup_settle_waits_for_models_but_never_for_a_persisted_default_outfit() {
         let selected = 0x9546_0bfd_b390_7738;
         assert!(startup_model_needs_settle(0, selected, false, true, false));
+        assert!(startup_model_needs_settle(0, selected, false, false, false));
         assert!(startup_model_needs_settle(0, 0, false, false, true));
         assert!(!startup_model_needs_settle(0, selected, true, false, false));
         assert!(!startup_model_needs_settle(1, selected, false, true, false));
+    }
+
+    #[test]
+    fn fixed_mandy_and_vicki_use_the_same_live_composed_startup_as_custom_slots() {
+        assert!(fixed_model_uses_live_composition("mandy"));
+        assert!(fixed_model_uses_live_composition("vicki"));
+        assert!(!fixed_model_uses_live_composition("bailey"));
+        assert!(!fixed_model_uses_live_composition("lucia"));
+
+        assert!(uses_live_composed_startup(0, "mandy", false, false));
+        assert!(uses_live_composed_startup(0, "mandy", true, false));
+        assert!(uses_live_composed_startup(0, "vicki", true, false));
+        assert!(uses_live_composed_startup(0, "vicki", false, false));
+        assert!(!uses_live_composed_startup(0, "bailey", false, false));
+        assert!(!uses_live_composed_startup(0, "mandy", false, true));
+        assert!(!uses_live_composed_startup(1, "mandy", false, false));
     }
 
     #[test]
@@ -20923,6 +21760,138 @@ mod tests {
     }
 
     #[test]
+    fn outerwear_mix_replaces_only_the_outer_layer() {
+        let current = [
+            (0x0505_c0fb, 1), // kept top
+            (0x8319_f09b, 1), // old outerwear
+            (0xcd98_5a30, 2), // kept bottom
+            (0x2bef_8f94, 3), // kept shoes
+        ];
+        let source = [
+            (0x3757_7d7d, 9), // source top must not replace the kept top
+            (0x024d_f6e8, 9), // new outerwear
+            (0xc679_fde8, 8), // source bottom must not replace the kept bottom
+        ];
+        assert_eq!(
+            combine_guest_clothing(&current, &source, ClothingPart::Outer),
+            vec![
+                (0x0505_c0fb, 1),
+                (0xcd98_5a30, 2),
+                (0x2bef_8f94, 3),
+                (0x024d_f6e8, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn full_body_mix_replaces_conflicting_upper_and_lower_layers() {
+        let current = [
+            (0x0505_c0fb, 1), // old top
+            (0x8319_f09b, 1), // independent outerwear
+            (0xcd98_5a30, 2), // old bottom
+            (0x2bef_8f94, 3), // independent shoes
+        ];
+        let source = [
+            (0xc687_8241, 7), // replacement full-body dress
+            (0x3757_7d7d, 7), // source top must not be mixed in
+            (0x2905_7d56, 7), // source shoes must not replace current shoes
+        ];
+        assert_eq!(
+            combine_guest_clothing(&current, &source, ClothingPart::Full),
+            vec![(0x8319_f09b, 1), (0x2bef_8f94, 3), (0xc687_8241, 7),]
+        );
+    }
+
+    #[test]
+    fn changing_a_full_body_outfit_to_a_top_removes_the_conflicting_dress() {
+        let current = [
+            (0xc687_8241, 1), // old full-body garment
+            (0x8319_f09b, 1), // outerwear stays compatible
+            (0x2bef_8f94, 2), // shoes stay
+        ];
+        let source = [
+            (0x3757_7d7d, 8), // replacement top
+            (0xc687_8241, 8), // source full-body garment must be ignored
+        ];
+        assert_eq!(
+            combine_guest_clothing(&current, &source, ClothingPart::Top),
+            vec![(0x8319_f09b, 1), (0x2bef_8f94, 2), (0x3757_7d7d, 8),]
+        );
+    }
+
+    #[test]
+    fn successive_upper_lower_and_foot_mixes_keep_every_existing_part() {
+        let original = [
+            (0x0505_c0fb, 1), // top
+            (0xcd98_5a30, 2), // bottom
+            (0x2bef_8f94, 3), // shoes
+            (0x18b3_299a, 4), // socks
+        ];
+        let upper_source = [
+            (0x3757_7d7d, 5), // replacement top
+            (0xc679_fde8, 5),
+            (0x2905_7d56, 5),
+        ];
+        let after_upper = combine_guest_clothing(&original, &upper_source, ClothingPart::Top);
+        assert!(after_upper.contains(&(0x3757_7d7d, 5)));
+        for kept in [(0xcd98_5a30, 2), (0x2bef_8f94, 3), (0x18b3_299a, 4)] {
+            assert!(after_upper.contains(&kept));
+        }
+
+        let lower_source = [
+            (0x3757_7d7d, 6),
+            (0xc679_fde8, 6), // replacement bottom
+            (0x2905_7d56, 6),
+        ];
+        let after_lower = combine_guest_clothing(&after_upper, &lower_source, ClothingPart::Bottom);
+        assert!(after_lower.contains(&(0x3757_7d7d, 5)));
+        assert!(after_lower.contains(&(0xc679_fde8, 6)));
+        assert!(after_lower.contains(&(0x2bef_8f94, 3)));
+        assert!(after_lower.contains(&(0x18b3_299a, 4)));
+
+        let feet_source = [
+            (0x3757_7d7d, 7),
+            (0xc679_fde8, 7),
+            (0x2905_7d56, 7), // replacement shoes
+        ];
+        let after_feet = combine_guest_clothing(&after_lower, &feet_source, ClothingPart::Feet);
+        assert!(after_feet.contains(&(0x3757_7d7d, 5)));
+        assert!(after_feet.contains(&(0xc679_fde8, 6)));
+        assert!(after_feet.contains(&(0x2905_7d56, 7)));
+        assert!(after_feet.contains(&(0x18b3_299a, 4)));
+    }
+
+    #[test]
+    fn mix_part_availability_comes_from_decoded_catalogue_pieces() {
+        let top_index = crate::roster::GUEST_OUTFITS
+            .iter()
+            .position(|outfit| {
+                crate::catalog::pieces(outfit.source_key, outfit.source_look).is_some_and(
+                    |pieces| {
+                        pieces.iter().any(|(component, _)| {
+                            crate::clothing::slot(*component) == Some(crate::clothing::Slot::Top)
+                        })
+                    },
+                )
+            })
+            .expect("at least one curated outfit has a top");
+        let slot = settings::NATIVE_PRESET_SLOTS + top_index;
+        assert!(crate::wears::guest_outfit_has_part(
+            slot,
+            ClothingPart::Whole
+        ));
+        assert!(crate::wears::guest_outfit_has_part(slot, ClothingPart::Top));
+        let missing = (settings::NATIVE_PRESET_SLOTS..crate::overlay::PANEL_SLOTS)
+            .find(|&candidate| !crate::wears::guest_outfit_has_part(candidate, ClothingPart::Socks))
+            .expect("not every curated outfit contains socks");
+        assert!(!crate::wears::guest_outfit_has_part(
+            missing,
+            ClothingPart::Socks
+        ));
+        assert!(!crate::wears::guest_outfit_has_part(0, ClothingPart::Top));
+    }
+
+    #[test]
     fn successive_whole_guest_outfits_replace_the_previous_guest_clothes() {
         let original = [
             (0xe043_fc8f, 1), // Mandy swimwear bottom
@@ -22351,6 +23320,66 @@ mod tests {
     }
 
     #[test]
+    fn startup_original_backup_contains_only_native_clothing() {
+        let w = 0x44e2_1c90;
+        let garment = (0x00f9_06ae, w);
+        let glasses = (MODEL_EYEWEAR[0], w);
+        let pieces = vec![(0xda41_b1ae, w), glasses, (0x4ede_6da6, w), garment];
+        let backup = startup_original_outfit_from_pieces(0x1234_5678, &pieces).unwrap();
+        assert_eq!(backup.filed, 0x1234_5678);
+        assert_eq!(backup.pieces, vec![garment]);
+        assert!(startup_original_outfit_from_pieces(0, &pieces).is_none());
+        assert!(startup_original_outfit_from_pieces(0x1234_5678, &[(0xda41_b1ae, w)]).is_none());
+    }
+
+    #[test]
+    fn startup_original_migration_never_treats_serialized_model_clothes_as_native() {
+        let w = 0x44e2_1c90;
+        let serialized_model = vec![(0xda41_b1ae, w), (0xf7b4_7268, 0x0ca9_532a)];
+        let legacy = settings::SavedOutfit {
+            filed: 0x1234_5678,
+            pieces: vec![(0x00f9_06ae, w)],
+        };
+        let (migrated, from_legacy) =
+            startup_original_backup_candidate(0x8765_4321, &serialized_model, Some(legacy.clone()))
+                .expect("legacy native clothes are migrated");
+        assert!(from_legacy);
+        assert_eq!(migrated, legacy);
+        assert!(startup_original_backup_candidate(0x8765_4321, &serialized_model, None).is_none());
+
+        let native_body = LUCIA_BODY[0];
+        let native_pieces = vec![(native_body, w), (0x00f9_06ae, w)];
+        let (native, from_legacy) = startup_original_backup_candidate(
+            0x8765_4321,
+            &native_pieces,
+            Some(settings::SavedOutfit {
+                filed: 0x1234_5678,
+                pieces: vec![(0xf7b4_7268, w)],
+            }),
+        )
+        .expect("a genuine native save is preferred");
+        assert!(!from_legacy);
+        assert_eq!(native.filed, 0x8765_4321);
+        assert_eq!(native.pieces, vec![(0x00f9_06ae, w)]);
+    }
+
+    #[test]
+    fn startup_original_probe_runs_before_the_wearing_state_branch() {
+        // The helper intentionally has no `wearing` argument: a save's first kind-3 outfit must
+        // be captured even while the selected complete model has not published its wearing state.
+        assert!(startup_original_probe_allowed(false, false));
+        assert!(!startup_original_probe_allowed(true, false));
+        assert!(!startup_original_probe_allowed(false, true));
+        let source = include_str!("wears.rs");
+        let function = &source[source.find("fn worn_with_debounce").unwrap()..];
+        let probe = function
+            .find("startup_original_probe_allowed(local_request, one_piece)")
+            .unwrap();
+        let wearing_branch = function.find("if !self.wearing()").unwrap();
+        assert!(probe < wearing_branch);
+    }
+
+    #[test]
     fn shop_outfit_history_expires_and_invalidates_on_model_change() {
         let w = 0x44e2_1c90;
         let snapshot = mutable_outfit_snapshot(&vec![(0x00f9_06ae, w), (0xf7b4_7268, w)], "mandy");
@@ -22963,6 +23992,13 @@ mod tests {
         assert!(!wardrobe_record_may_commit(false, false));
         assert!(wardrobe_record_may_commit(true, false));
         assert!(!wardrobe_record_may_commit(false, true));
+    }
+
+    #[test]
+    fn delayed_native_record_after_apply_keeps_the_confirmation() {
+        let confirm = std::time::Instant::now();
+        let first_seen = confirm + std::time::Duration::from_millis(1500);
+        assert!(wardrobe_confirm_matches(first_seen, confirm));
     }
 
     #[test]

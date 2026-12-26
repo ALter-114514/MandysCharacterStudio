@@ -4,7 +4,7 @@
 
 **GTA VI Xbox 1.0.2.1 · VODKA / VISE · Character model, wardrobe and saved-NPC appearance manager by Alter**
 
-[**Download v0.1.60**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.60/MandysCharacterStudio-v0.1.60.zip) · [Release notes](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.60) · [中文快速开始](#中文) · [Issues](https://github.com/ALter-114514/MandysCharacterStudio/issues)
+[**Download v0.1.61**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.61/MandysCharacterStudio-v0.1.61.zip) · [Release notes](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.61) · [中文快速开始](#中文) · [Issues](https://github.com/ALter-114514/MandysCharacterStudio/issues)
 
 <a href="assets/media/cover.jpg">
   <img src="assets/media/cover.jpg" alt="Mandy's Character Studio cover" width="100%">
@@ -31,27 +31,27 @@
 **English**
 
 1. Close the game and VODKA completely.
-2. Download and extract `MandysCharacterStudio-v0.1.60.zip`.
+2. Download and extract `MandysCharacterStudio-v0.1.61.zip`.
 3. Run `install\Install-Mandy.bat` and select the folder containing `vodka.exe`.
 4. Start VODKA and launch the game normally. Press `=` to open the panel.
 
 **简体中文**
 
 1. 完全关闭游戏和 VODKA。
-2. 下载并解压 `MandysCharacterStudio-v0.1.60.zip`。
+2. 下载并解压 `MandysCharacterStudio-v0.1.61.zip`。
 3. 双击 `install\Install-Mandy.bat`，选择包含 `vodka.exe` 的 VODKA 目录。
 4. 正常启动 VODKA 和游戏，按 `=` 打开面板。
 
 > **Compatibility / 兼容性：** GTA VI Xbox build **1.0.2.1**, VODKA with VISE Luau and native-menu bridge. Back up your saves and VODKA configuration before updating.
 
-> **SHA-256:** Published with the [v0.1.60 release](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.60).
+> **SHA-256:** Published with the [v0.1.61 release](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.61).
 
 ### Why use it / 主要功能
 
 - Switch the playable protagonist between **Mandy, original Lucia, Vicki and Bailey**, with **30 custom-model slots**.
-- Browse **300 complete outfit presets** and **9 player outfit slots**, then apply without restarting the game.
+- Browse **300 complete outfit presets**, mix clothing components from them, and save up to **9 player outfit presets** without restarting the game.
 - Use original Lucia clothing, hairstyles, make-up, nails, eyewear and accessories with compatible replacement models.
-- One-click installer with backups, bilingual **English / 简体中文** interface, and no backpack or carried-item hooks.
+- One-click installer with backups, bilingual **English / 简体中文** interface, character profiles, and no backpack or carried-item hooks.
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or-later-blue.svg)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#requirements)
@@ -68,24 +68,35 @@
 | **Game build** | GTA VI Xbox build **1.0.2.1** only |
 | **Runtime** | VODKA with VISE Luau and native-menu bridge |
 | **Panel** | Press `=`; English / Simplified Chinese |
-| **Current version** | v0.1.60 |
-| **Published release** | v0.1.60 |
+| **Current version** | v0.1.61 |
+| **Published release** | v0.1.61 |
 
 ### Features
 
 - **Selectable protagonist models:** Mandy, original Lucia, Vicki, and Bailey.
 - **30 custom-model slots:** scan and save an eligible female character already present in the game world. Existing saved slots are kept.
 - **Wardrobe presets:** a catalogue of 300 complete outfit records, with casual, party, punk, luxury, and swimwear styles.
+- **Component Mix & Match:** choose whole outfit, top, outerwear, bottom, one-piece, shoes, or socks, then mix a single component onto the current outfit. Missing components are labelled before anything changes; hairstyle, make-up, model identity, and unrelated layers stay intact.
 - **Original Lucia wardrobe support:** clothing, hairstyles, makeup, and accessories can be applied to replacement models; compatibility varies by item and model.
 - **Original-outfit priority:** every world/save load starts with the game's original clothing. A panel preset appears only after an explicit Apply, and live model switches preserve the current session's original garments.
 - **Live model switching:** switch models and outfits from an on-screen panel without restarting the game.
 - **Bidirectional clothing toggle:** the **切换衣服** button swaps between the selected model's native clothes and the player's currently worn clothes without changing the saved player outfit or the model's hair, make-up, and accessories.
-- **Persistent settings:** model locks, custom slots, fallback outfits, and wardrobe presets are stored as stable hashes rather than process addresses.
+- **Character profiles and sharing:** five independent built-in profile slots, `.mcsprofile` import/export, offline `MCS1.` share codes, and local configuration backup/restore.
+- **Persistent settings:** model locks, custom slots, fallback outfits, wardrobe presets, favorites, recent history, and profiles are stored as stable hashes rather than process addresses.
 - **Hotkey:** press `=` to open or close the panel. VODKA's `F9` performance overlay and `F10` settings menu remain untouched.
 - **Panel input isolation:** the mod blocks game input while the panel is open; behavior depends on the host runtime and should be reported if it fails.
 - **No backpack/carried-item logic:** Mandy's Character Studio does not track, preserve, re-attach, or compose game-owned backpack, strap, parachute, or mission-prop layers; those remain entirely under the original game logic.
 
-### What's new in v0.1.60
+### What's new in v0.1.61
+
+- **Component Mix & Match:** the new **Mix & Match** page isolates one garment slot at a time, reuses the validated fast-loading composition pipeline, and lets the finished combination be saved from **My Outfits**.
+- **Availability-safe previews:** each curated card reports whether it contains the active part; missing parts cannot be applied by double-click or by the Apply button.
+- **One-piece conflict handling:** switching between a dress/jumpsuit and separate tops or bottoms removes only the conflicting upper/lower layers while keeping independent outerwear, shoes, and socks.
+- **Fixed Mandy and Vicki compatibility:** both built-in models now use the same live-composed playable-ped path as custom slots. Native Lucia outfits, accessories, eyewear, salon hairstyles, event dialogue, voice, lip-sync, and option responses stay compatible without borrowing an NPC model record.
+- **Character profiles and recovery:** adds Mandy, Lucia, Vicki, Bailey, and current-custom profiles; `.mcsprofile` import/export and `MCS1.` share codes; outfit favorites and recent history; protected original-save clothing; one-click Full Restore; local diagnostics export; and configuration backup/restore.
+- **Panel and stability fixes:** removes the scene-safety gate, improves single-click/double-click and wheel paging behavior, extends delayed native Apply confirmation for wardrobe and salon actions, and keeps pending clothing retries alive through transient player-owner changes.
+
+### v0.1.60 highlights
 
 - **Safe multi-record complete-model switching:** Mandy, Vicki, Bailey, and custom complete-body models can be switched live in one session without restoring a still-live borrowed record or crashing the game.
 - **Fast, validated clothing toggles:** native outfit validation ignores the composer's persistent shared base layer, eliminating the false mismatch that previously made valid outfit switches retry indefinitely.
@@ -120,7 +131,7 @@ No game files are included. You must own and install a legitimate copy of the ga
 
 ### Install from a GitHub release
 
-Download [**MandysCharacterStudio-v0.1.60.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.60/MandysCharacterStudio-v0.1.60.zip). It contains the tested DLL, debug symbols, Luau companion script, bilingual documentation, and one-click installer. To build from source instead, follow the steps below.
+Download [**MandysCharacterStudio-v0.1.61.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.61/MandysCharacterStudio-v0.1.61.zip). It contains the tested DLL, debug symbols, both required Luau companion scripts, bilingual documentation, installer, and release media. To build from source instead, follow the steps below.
 
 After extracting the package, close the game and VODKA, then double-click `install\Install-Mandy.bat`. Choose the VODKA folder—the one containing `vodka.exe`—in the folder picker. No command-line path needs to be copied or edited.
 
@@ -139,9 +150,10 @@ Manual VODKA installation:
 1. Copy `bin\MandyLovePlusPlus\mandy-love.dll` to `Vodka\mods\mandy-love.dll`.
 2. Copy `bin\MandyLovePlusPlus\mandy-love.pdb` to `Vodka\mods\mandy-love.pdb` if you want stack traces.
 3. Copy `scripts\mandy_live_preview.luau` to `Vodka\scripts\mandy_live_preview.luau`.
-4. Start VODKA and launch the game normally.
+4. Copy `scripts\protagonist_voice.luau` to `Vodka\scripts\protagonist_voice.luau`.
+5. Start VODKA and launch the game normally.
 
-The Luau companion script is required. The model, wardrobe, and custom-slot functions do not work with the DLL alone.
+Both Luau companion scripts are required. The model, wardrobe, custom-slot, and event-dialogue functions do not work correctly with the DLL alone.
 
 ### Build from source
 
@@ -203,24 +215,32 @@ The repository's checked-in script is already validated before release. If you e
    - Single-click selects; double-click the same card or click **穿戴所选** to apply. Navigation never applies a card.
    - **切换衣服** swaps between the current model's own clothes and the player's original game outfit in the current session. If a panel preset is showing, it restores the captured original outfit first.
    - **我的套装** opens nine separate player outfit slots. Select a slot and click **保存当前穿搭**; saving does not change the equipped outfit. Saving to a filled slot replaces only that slot.
-5. To record a custom model:
+5. Open **Mix & Match** to combine curated garments by component.
+   - Choose **Whole Outfit**, **Top**, **Outerwear**, **Bottom**, **One-piece**, **Shoes**, or **Socks**.
+   - Cards marked **Missing part** do not contain the selected slot and cannot be applied.
+   - Single-click selects a card; double-click or **Apply Part** changes only that component. Previously mixed parts remain until changed again.
+   - Open **My Outfits** and click **Save Current Outfit** to preserve the final mix as a player preset.
+6. To record a custom model:
    - Choose an empty custom slot.
    - Scan nearby eligible female characters.
    - Use the next-character control to select the desired NPC.
    - Confirm the slot.
    - The saved entry stores the model key, wardrobe filing hash, and look index; it can be requested again from that data.
-6. Close the panel with `=` or Escape.
+7. Close the panel with `=` or Escape.
 
 ### Configuration and files
 
-The mod creates `protagonist-swap.ini` and `protagonist-swap.log` in the mod directory.
+The mod keeps its runtime data under `Vodka\mods\`.
 
-- `protagonist-swap.ini` stores persistent model, preset, and default-outfit settings.
-- `mandy-npcs.ini` stores up to 30 custom-model slots.
+- `protagonist-swap.ini` stores persistent model, outfit, preset, favorite, recent-history, and protected-original-clothing state.
+- `mandy-npcs.ini` stores up to 30 custom-model slots and their stable resource hashes.
+- `mandy-model-cache.ini` is a rebuildable cache for verified model looks; the installer backs it up during updates.
+- `character-profiles\` stores saved `.mcsprofile` files; exported share files go under `character-profiles\exports\`.
+- `settings-backups\` stores configuration snapshots created by the panel's backup action.
 - `protagonist-swap.log` records diagnostics and failed retries.
 - Existing save files are not modified or replaced by this repository.
 
-Back up `protagonist-swap.ini` and `mandy-npcs.ini` before changing models or removing the mod.
+Back up `protagonist-swap.ini`, `mandy-npcs.ini`, and `character-profiles\` before changing models or removing the mod. Do not copy game saves into profile files or share codes.
 
 ### Update and uninstall
 
@@ -228,7 +248,7 @@ Back up `protagonist-swap.ini` and `mandy-npcs.ini` before changing models or re
 
 1. Close the game completely.
 2. Download the new release or pull the latest source.
-3. Run `install-vodka.ps1` again, or replace only `mandy-love.dll`, `mandy-love.pdb`, and `mandy_live_preview.luau`.
+3. Run `install-vodka.ps1` again, or replace `mandy-love.dll`, `mandy-love.pdb`, `mandy_live_preview.luau`, and `protagonist_voice.luau` with the files from the new package.
 4. Keep your existing `protagonist-swap.ini` and `mandy-npcs.ini`.
 
 #### Uninstall
@@ -246,11 +266,13 @@ Manual uninstall:
 
 - Remove `Vodka\mods\mandy-love.dll` and `Vodka\mods\mandy-love.pdb`.
 - Remove `Vodka\scripts\mandy_live_preview.luau`.
+- Remove `Vodka\scripts\protagonist_voice.luau`.
 - Optionally remove `protagonist-swap.ini`, `mandy-npcs.ini`, and `protagonist-swap.log` from `Vodka\mods\`.
 
 ### Troubleshooting
 
-- **Panel does not open:** confirm `mandy_live_preview.luau` is in `Vodka\scripts`, VISE Luau is enabled, and the log reports a successful script bridge.
+- **Panel does not open:** confirm `mandy_live_preview.luau` and `protagonist_voice.luau` are in `Vodka\scripts`, VISE Luau is enabled, and the log reports a successful script bridge.
+- **World-event dialogue or voice is missing:** verify that `protagonist_voice.luau` is installed, then reproduce once and attach both `protagonist-swap.log` and `vise.log`.
 - **A model or outfit does not appear immediately:** wait a few seconds for streaming resources. The mod automatically retries pending model and original-outfit requests.
 - **A hairstyle, nail style, accessory, or original outfit does not apply:** compatibility can vary by model and item. Reproduce it once, then attach `protagonist-swap.log` to an issue rather than assuming every record is supported.
 - **A custom model is missing a body:** keep the game's original model archive installed and capture the slot again with a fully loaded NPC.
@@ -284,7 +306,7 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ## 中文
 
-**当前源码与公开版：v0.1.60**
+**当前版本：v0.1.61 · 公开发布版：v0.1.61**
 
 Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
 
@@ -292,7 +314,7 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 
 **作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514) · **项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改
 
-> **发布版：** **v0.1.60** 发布包包含当前源码改动、Windows 安装器、DLL、调试符号和必需的 Luau 配套脚本。
+> **发布版：** **v0.1.61** 发布包包含已测试 DLL、调试符号、两个必需的 Luau 配套脚本、双语文档、Windows 安装器和发布素材。
 
 > **语言：** 文档与游戏内面板均支持英文和简体中文。点击面板左侧的语言按钮即可切换，选择会保存。
 
@@ -303,22 +325,33 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 | **游戏版本** | 仅 GTA VI Xbox 版 **1.0.2.1** |
 | **运行时** | VODKA + VISE Luau 与原生菜单桥接 |
 | **面板** | 按 `=` 打开；支持英文 / 简体中文 |
-| **当前版本** | v0.1.60 |
-| **公开发布版** | v0.1.60 |
+| **当前版本** | v0.1.61 |
+| **公开发布版** | v0.1.61 |
 
 ### 功能
 
 - **可选主角模型：** Mandy、原版露西亚、Vicki、Bailey。
 - **30 个自定义模型槽：** 扫描并保存游戏世界中原有的女性角色，保留原来已保存的槽位。
 - **服装预设：** 300 条完整套装记录，包含休闲、派对、朋克、豪华和泳装等风格。
+- **服装组件混搭：** 可按整套、上衣、外套、下装、连体装、鞋子、袜子单独替换，把不同服装的部位组合到当前穿搭上。面板会先标记缺少该部件的服装，模型身份、发型、妆容和其他未选部位保持不变。
 - **原版露西亚衣柜支持：** 可将原版服装、发型、妆容和饰品应用到替换模型；兼容性会因服装记录和模型不同而变化。
 - **原版服装优先：** 每次进入世界或读档都以游戏当前原版服装为准；面板预设只有主动点击应用后才显示，实时切换模型时会保留当前会话的原版服装。
 - **实时切换：** 通过游戏内面板切换模型和服装，无需重启游戏。
 - **双向切换衣服：** “切换衣服”按钮会在当前模型自带衣服与玩家当前衣服之间互换，不覆盖玩家已保存的服装，也不改动模型的发型、妆容与饰品。
-- **持久化设置：** 模型选择、自定义槽、备用服装和衣柜预设使用稳定哈希保存，不保存进程地址。
+- **角色档案与分享：** 5 个独立角色档案槽、`.mcsprofile` 导入/导出、离线 `MCS1.` 分享码，以及本地配置备份/恢复。
+- **持久化设置：** 模型选择、自定义槽、备用服装、衣柜预设、收藏、最近使用与角色档案均使用稳定哈希保存，不保存进程地址。
 - **面板按键：** 按 `=` 打开或关闭面板。VODKA 的 `F9` 帧率显示和 `F10` 设置菜单不受影响。
 - **面板输入隔离：** 面板打开时 Mod 会阻止游戏输入；效果取决于运行时，如失效请反馈。
 - **不处理背包/携带物：** Mandy's Character Studio 不跟踪、不保存、不重新附加也不合成游戏自带的背包、背带、降落伞或任务道具外观层，这些内容完全交回游戏原逻辑处理。
+
+### v0.1.61 更新内容
+
+- **服装组件混搭：** 新增“组件混搭”分页，每次只替换选定部位，复用现有的快速合成、缓存校验、自动重试和进度提示；混搭结果可在“我的套装”中保存。
+- **部件可用性校验：** 每张服装卡片都会按解析后的真实部件显示状态；缺少当前部件的服装会标记“缺部件”，双击和“穿戴部件”按钮都不会提交错误请求。
+- **连体装冲突处理：** 连体装与上衣/下装互斥切换时，只移除冲突的上半身或下半身层，保留独立外套、鞋子和袜子。
+- **固定 Mandy 与 Vicki 兼容修复：** 两者现在都与自定义槽一样，通过实时的主角模型合成路径加载，不再借用 NPC 模型记录；原版露西亚衣服、饰品、眼镜、理发店发型，以及世界事件的对话、语音、口型和选项响应均可正常兼容。
+- **角色档案与恢复：** 新增 Mandy、露西亚、Vicki、Bailey 和当前自定义模型档案；支持 `.mcsprofile` 导入/导出、`MCS1.` 分享码、服装收藏与最近使用、原版存档服装保护、一键完整恢复、诊断日志导出，以及配置备份/恢复。
+- **面板与稳定性：** 删除场景安全门禁，优化单击选中/双击应用与滚轮翻页，延长衣柜和理发店原生应用确认窗口，并在主角归属短暂变化时保留待处理的服装请求。
 
 ### v0.1.60 更新内容
 
@@ -355,7 +388,7 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 
 ### 使用 GitHub Release 安装
 
-请下载 [**MandysCharacterStudio-v0.1.60.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.60/MandysCharacterStudio-v0.1.60.zip)。压缩包包含已测试 DLL、调试符号、Luau 配套脚本、双语文档和一键安装器。也可以按下文自行从源码构建。
+请下载 [**MandysCharacterStudio-v0.1.61.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.61/MandysCharacterStudio-v0.1.61.zip)。压缩包包含已测试 DLL、调试符号、两个必需的 Luau 配套脚本、双语文档、安装器和发布素材。也可以按下文自行从源码构建。
 
 解压安装包后，先完全关闭游戏与 VODKA，再双击 `install\Install-Mandy.bat`。在弹出的目录选择器中选取包含 `vodka.exe` 的 VODKA 文件夹；不必复制或手动输入路径。
 
@@ -374,9 +407,10 @@ powershell -ExecutionPolicy Bypass -File .\install\install-vodka.ps1 -VodkaPath 
 1. 将发布包中的 `bin\MandyLovePlusPlus\mandy-love.dll` 复制到 `Vodka\mods\mandy-love.dll`。
 2. 如需调用栈信息，将 `mandy-love.pdb` 复制到 `Vodka\mods\mandy-love.pdb`。
 3. 将 `scripts\mandy_live_preview.luau` 复制到 `Vodka\scripts\mandy_live_preview.luau`。
-4. 启动 VODKA，再正常启动游戏。
+4. 将 `scripts\protagonist_voice.luau` 复制到 `Vodka\scripts\protagonist_voice.luau`。
+5. 启动 VODKA，再正常启动游戏。
 
-Luau 伴随脚本必须安装；只放 DLL 时，模型切换、衣柜与自定义槽功能无法完整工作。
+两个 Luau 伴随脚本都必须安装；只放 DLL 时，模型切换、衣柜、自定义槽或事件对话无法完整工作。
 
 ### 从源码构建
 
@@ -438,24 +472,32 @@ target\release\protagonist_swap.pdb
    - 单击选中，双击同一卡片或点击「穿戴所选」才应用；翻页不会应用服装。
    - 「切换衣服」在模型自带衣服和玩家当前会话的原版穿搭之间互换。身上是面板预设时，优先切回之前保留的原版穿搭。
    - 「我的套装」有 9 个独立槽位。选槽后点「保存当前穿搭」不会改变身上的衣服；保存到已有套装的槽位只覆盖该槽。
-5. 保存自定义模型：
+5. 打开「组件混搭」按部件组合服装：
+   - 先选择「整套」「上衣」「外套」「下装」「连体装」「鞋子」或「袜子」。
+   - 标记「缺部件」的服装不包含当前部位，无法应用。
+   - 单击选中，双击或点击「穿戴部件」只替换该部位；已混搭的其他部位会继续保留。
+   - 点击「我的套装」→「保存当前穿搭」，可把最终混搭保存成玩家预设。
+6. 保存自定义模型：
    - 选择一个空的自定义槽。
    - 扫描附近符合条件的女性角色。
    - 使用“下一人”控制选择目标 NPC。
    - 确认保存。
    - 该槽会保存模型键、衣柜归档哈希和 look 编号，之后可按这些数据重新请求模型。
-6. 按 `=` 或 Escape 关闭面板。
+7. 按 `=` 或 Escape 关闭面板。
 
 ### 配置与文件
 
-Mod 会在 Mod 目录生成 `protagonist-swap.ini` 与 `protagonist-swap.log`：
+Mod 的运行数据保存在 `Vodka\mods\`：
 
-- `protagonist-swap.ini`：保存模型、预设和默认服装等持久设置。
-- `mandy-npcs.ini`：保存最多 30 个自定义模型槽。
+- `protagonist-swap.ini`：保存模型、服装预设、收藏、最近使用记录和原版服装保护状态等持久设置。
+- `mandy-npcs.ini`：保存最多 30 个自定义模型槽及其稳定资源哈希。
+- `mandy-model-cache.ini`：可重新生成的模型外观校验缓存；安装器更新时会自动备份。
+- `character-profiles\`：保存 `.mcsprofile` 角色档案；导出的分享文件位于其 `exports\` 子目录。
+- `settings-backups\`：保存面板中手动导出的配置快照。
 - `protagonist-swap.log`：记录运行与失败重试信息。
 - 本仓库不会替换或修改你的游戏存档。
 
-切换模型或卸载 Mod 前，建议备份 `protagonist-swap.ini` 和 `mandy-npcs.ini`。
+切换模型或卸载 Mod 前，建议备份 `protagonist-swap.ini`、`mandy-npcs.ini` 和 `character-profiles\`。角色档案与分享码不会包含游戏存档。
 
 ### 更新与卸载
 
@@ -463,7 +505,7 @@ Mod 会在 Mod 目录生成 `protagonist-swap.ini` 与 `protagonist-swap.log`：
 
 1. 完全关闭游戏。
 2. 下载新 Release，或拉取最新源码并重新构建。
-3. 再次运行 `install-vodka.ps1`，或只替换 `mandy-love.dll`、`mandy-love.pdb` 和 `mandy_live_preview.luau`。
+3. 再次运行 `install-vodka.ps1`，或使用新版文件替换 `mandy-love.dll`、`mandy-love.pdb`、`mandy_live_preview.luau` 和 `protagonist_voice.luau`。
 4. 保留现有的 `protagonist-swap.ini` 与 `mandy-npcs.ini`。
 
 #### 卸载
@@ -480,11 +522,13 @@ powershell -ExecutionPolicy Bypass -File .\install\uninstall-vodka.ps1 -VodkaPat
 
 - 删除 `Vodka\mods\mandy-love.dll` 和 `Vodka\mods\mandy-love.pdb`。
 - 删除 `Vodka\scripts\mandy_live_preview.luau`。
+- 删除 `Vodka\scripts\protagonist_voice.luau`。
 - 可选删除 `Vodka\mods\` 下的 `protagonist-swap.ini`、`mandy-npcs.ini` 和 `protagonist-swap.log`。
 
 ### 故障排查
 
-- **面板打不开：** 确认 `mandy_live_preview.luau` 位于 `Vodka\scripts`，VISE Luau 已启用，并检查日志中的脚本桥接结果。
+- **面板打不开：** 确认 `mandy_live_preview.luau` 与 `protagonist_voice.luau` 都位于 `Vodka\scripts`，VISE Luau 已启用，并检查日志中的脚本桥接结果。
+- **世界事件没有对话或语音：** 确认已安装 `protagonist_voice.luau`，复现一次后同时附上 `protagonist-swap.log` 和 `vise.log`。
 - **模型或服装没有立刻显示：** 等待数秒让流式资源加载。Mod 会自动重试模型和原版服装请求。
 - **发型、指甲、饰品或原版套装未应用：** 兼容性会因模型和资源记录而异。复现后附上 `protagonist-swap.log` 提交反馈，不要默认所有记录都受支持。
 - **自定义模型没有身体：** 确认游戏原版模型档案完整，并在 NPC 完整显示时重新保存槽位。

@@ -63,6 +63,7 @@ const SLOT_GAP_Y: i32 = 8;
 const SLOT_COLS: usize = 3;
 const PAGE_SLOTS: usize = 12;
 pub(crate) const PANEL_SLOTS: usize = settings::NATIVE_PRESET_SLOTS + roster::GUEST_OUTFITS.len();
+#[cfg(test)]
 const PAGES: usize = PANEL_SLOTS.div_ceil(PAGE_SLOTS);
 const LOADED_GUEST_WORDS: usize = roster::GUEST_OUTFITS.len().div_ceil(64);
 const PAGE_NAV_Y: i32 = 388;
@@ -85,10 +86,14 @@ const MODEL_APPLY_LEFT: i32 = 596;
 const MODEL_APPLY_RIGHT: i32 = 800;
 const MODEL_APPLY_MOTION: isize = 5000;
 const TAB_X: i32 = 36;
-const TAB_Y: i32 = 124;
+const TAB_Y: i32 = 110;
 const TAB_W: i32 = 128;
-const TAB_H: i32 = 46;
-const TAB_STEP: i32 = 56;
+const TAB_H: i32 = 30;
+const TAB_STEP: i32 = 33;
+const MIX_PART_Y: i32 = 82;
+const MIX_PART_W: i32 = 96;
+const MIX_PART_H: i32 = 36;
+const MIX_PART_STEP: i32 = 104;
 const WHEEL_DELTA: i32 = 120;
 const PHOTO_BUTTON_Y: i32 = 382;
 const PHOTO_BUTTON_W: i32 = 136;
@@ -197,6 +202,9 @@ static HOVER_LEVEL: AtomicU8 = AtomicU8::new(0);
 static PRESS_LEVEL: AtomicU8 = AtomicU8::new(0);
 static HOVER_SINCE: Mutex<Option<(isize, Instant)>> = Mutex::new(None);
 static PANEL_TAB: AtomicU8 = AtomicU8::new(PanelTab::Wardrobe as u8);
+static WARDROBE_FILTER: AtomicU8 = AtomicU8::new(WardrobeFilter::All as u8);
+static SELECTED_PART: AtomicU8 = AtomicU8::new(ClothingPart::Whole as u8);
+static SELECTED_PROFILE: AtomicU8 = AtomicU8::new(0);
 static PROTAGONIST_PAGE: AtomicU8 = AtomicU8::new(0);
 /// Model cards are selectable like wardrobe cards. A selection only moves this highlight; only
 /// a double-click (or an explicit action button) publishes `ACTION` and closes the panel.
@@ -205,6 +213,9 @@ static WHEEL_REMAINDER: AtomicIsize = AtomicIsize::new(0);
 static HOOK_LEFT_HELD: AtomicBool = AtomicBool::new(false);
 static PANEL_MOUSE_EVENTS: Mutex<VecDeque<PanelMouseEvent>> = Mutex::new(VecDeque::new());
 static PANEL_CLICKS: Mutex<ClickSequence> = Mutex::new(ClickSequence::new());
+static CONFIG_IMPORT_ARMED: Mutex<Option<Instant>> = Mutex::new(None);
+static PROFILE_IMPORT_PREVIEW: Mutex<Option<(crate::profiles::ProfileRecord, u8, Instant)>> =
+    Mutex::new(None);
 
 #[derive(Clone, Copy)]
 struct PanelMouseEvent {
@@ -229,6 +240,14 @@ enum PageDirection {
     Next,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+enum WardrobeFilter {
+    All = 0,
+    Favorites = 1,
+    Recent = 2,
+}
+
 impl PageDirection {
     const fn step(self) -> isize {
         match self {
@@ -249,6 +268,18 @@ enum PanelTarget {
     WardrobeAction(PanelAction, Option<usize>),
     PhotoButton(usize, usize),
     Language,
+    Filter(WardrobeFilter),
+    ToggleFavorite,
+    Part(ClothingPart),
+    Profile(usize),
+    ProfileSave,
+    ProfileApply,
+    ProfileExport,
+    ProfileImportFile,
+    ProfileCopyCode,
+    ProfilePasteCode,
+    ConfigExport,
+    ConfigImport,
     Close,
 }
 
@@ -264,6 +295,18 @@ impl PanelTarget {
             Self::WardrobeAction(action, _) => action_motion(action),
             Self::PhotoButton(button, _) => photo_motion(button),
             Self::Language => LANGUAGE_BUTTON_MOTION,
+            Self::Filter(filter) => 7000 + filter as isize,
+            Self::ToggleFavorite => 7010,
+            Self::Part(part) => 7200 + part as isize,
+            Self::Profile(index) => 7100 + index as isize,
+            Self::ProfileSave => 7110,
+            Self::ProfileApply => 7111,
+            Self::ProfileExport => 7112,
+            Self::ProfileImportFile => 7113,
+            Self::ProfileCopyCode => 7114,
+            Self::ProfilePasteCode => 7115,
+            Self::ConfigExport => 7020,
+            Self::ConfigImport => 7021,
             Self::Close => action_motion(PanelAction::Close),
         }
     }
@@ -271,12 +314,23 @@ impl PanelTarget {
     fn is_card(self) -> bool {
         matches!(
             self,
-            Self::Outfit(_) | Self::PlayerOutfit(_) | Self::Model(_)
+            Self::Outfit(_) | Self::PlayerOutfit(_) | Self::Model(_) | Self::Profile(_)
         )
     }
 
     fn ignore_repeated_click(self) -> bool {
-        matches!(self, Self::PhotoButton(_, _) | Self::WardrobeAction(_, _))
+        matches!(
+            self,
+            Self::PhotoButton(_, _)
+                | Self::WardrobeAction(_, _)
+                | Self::Filter(_)
+                | Self::ToggleFavorite
+                | Self::Part(_)
+                | Self::ProfileSave
+                | Self::ProfileApply
+                | Self::ProfileExport
+                | Self::ProfileCopyCode
+        )
     }
 }
 
@@ -356,6 +410,8 @@ enum PanelTab {
     Wardrobe = 0,
     Protagonist = 2,
     PlayerOutfits = 3,
+    Profiles = 4,
+    Mix = 5,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -378,10 +434,12 @@ pub enum PanelAction {
     DeletePhoto(usize),
     ConfirmPreview,
     CancelPreview,
+    RestoreOriginal,
+    ExportDiagnostics,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // Kept for decoding older catalogue tests; the visible panel always uses Whole.
+#[repr(u8)]
 pub enum ClothingPart {
     Whole,
     Top,
@@ -389,6 +447,7 @@ pub enum ClothingPart {
     Feet,
     Socks,
     Full,
+    Outer,
 }
 
 impl ClothingPart {
@@ -399,7 +458,20 @@ impl ClothingPart {
             Self::Bottom => "下装",
             Self::Feet => "鞋子",
             Self::Socks => "袜子",
-            Self::Full => "连体",
+            Self::Full => "连体装",
+            Self::Outer => "外套",
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Top,
+            2 => Self::Bottom,
+            3 => Self::Feet,
+            4 => Self::Socks,
+            5 => Self::Full,
+            6 => Self::Outer,
+            _ => Self::Whole,
         }
     }
 }
@@ -425,6 +497,8 @@ impl PanelAction {
             Self::DeletePhoto(i) => DELETE_PHOTO_BASE + i as isize,
             Self::ConfirmPreview => 80,
             Self::CancelPreview => 81,
+            Self::RestoreOriginal => 85,
+            Self::ExportDiagnostics => 86,
         }
     }
 
@@ -444,6 +518,8 @@ impl PanelAction {
             9 => Some(Self::SelectBailey),
             80 => Some(Self::ConfirmPreview),
             81 => Some(Self::CancelPreview),
+            85 => Some(Self::RestoreOriginal),
+            86 => Some(Self::ExportDiagnostics),
             _ => [
                 (SELECT_PHOTO_BASE, Self::SelectPhoto as fn(usize) -> Self),
                 (SEARCH_PHOTO_BASE, Self::SearchPhoto),
@@ -519,14 +595,39 @@ fn panel_tab() -> PanelTab {
     match PANEL_TAB.load(Relaxed) {
         2 => PanelTab::Protagonist,
         3 => PanelTab::PlayerOutfits,
+        4 => PanelTab::Profiles,
+        5 => PanelTab::Mix,
         _ => PanelTab::Wardrobe,
     }
 }
 
 fn set_panel_tab(tab: PanelTab) {
     reset_interaction_context();
+    *CONFIG_IMPORT_ARMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    *PROFILE_IMPORT_PREVIEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     PANEL_TAB.store(tab as u8, Relaxed);
     WHEEL_REMAINDER.store(0, Relaxed);
+    let display = displayed_panel_slots();
+    let selected = selected_slot();
+    let selected = if display.contains(&selected) {
+        selected
+    } else if tab == PanelTab::Mix {
+        LAST_APPLIED_GUEST
+            .load(Relaxed)
+            .try_into()
+            .ok()
+            .filter(|slot: &usize| display.contains(slot))
+            .or_else(|| display.first().copied())
+            .unwrap_or(settings::NATIVE_PRESET_SLOTS)
+    } else {
+        display.first().copied().unwrap_or(0)
+    };
+    SELECTED_SLOT.store(selected as isize, Relaxed);
+    focus_wardrobe_slot(selected);
     bump_selection();
 }
 
@@ -564,9 +665,12 @@ pub(crate) fn is_player_outfits_tab() -> bool {
     panel_tab() == PanelTab::PlayerOutfits
 }
 
-pub(crate) fn visible_slot_bounds() -> (usize, usize) {
-    let first = page() * PAGE_SLOTS;
-    (first, (first + PAGE_SLOTS).min(PANEL_SLOTS))
+pub(crate) fn is_profiles_tab() -> bool {
+    panel_tab() == PanelTab::Profiles
+}
+
+pub(crate) fn is_mix_tab() -> bool {
+    panel_tab() == PanelTab::Mix
 }
 
 #[allow(clippy::unnecessary_min_or_max)] // Keep the clamp correct if more protagonist cards are added.
@@ -659,9 +763,10 @@ pub fn selected_slot() -> usize {
 }
 
 pub fn selected_part() -> ClothingPart {
-    // The panel exposes complete outfits only. The component modes remain in the internal
-    // compatibility code so old preferences and saved catalogue data still decode safely.
-    ClothingPart::Whole
+    if panel_tab() != PanelTab::Mix {
+        return ClothingPart::Whole;
+    }
+    ClothingPart::from_code(SELECTED_PART.load(Relaxed))
 }
 
 pub fn is_guest_slot(index: usize) -> bool {
@@ -746,12 +851,115 @@ fn slot_resources_loaded(index: usize) -> bool {
             .is_some_and(|outfit| crate::wears::source_resident(outfit.source_key))
 }
 
+fn active_wardrobe_filter() -> WardrobeFilter {
+    match WARDROBE_FILTER.load(Relaxed) {
+        1 => WardrobeFilter::Favorites,
+        2 => WardrobeFilter::Recent,
+        _ => WardrobeFilter::All,
+    }
+}
+
+/// Resolve the filtered card order once for drawing, hit-testing and resource prefetch.
+fn displayed_wardrobe_slots_for(
+    filter: WardrobeFilter,
+    favorites: &[usize],
+    recent: &[usize],
+) -> Vec<usize> {
+    match filter {
+        WardrobeFilter::All => (0..PANEL_SLOTS).collect(),
+        WardrobeFilter::Favorites => {
+            let mut slots = Vec::new();
+            for &slot in favorites {
+                if slot < PANEL_SLOTS && !slots.contains(&slot) {
+                    slots.push(slot);
+                }
+            }
+            slots
+        }
+        WardrobeFilter::Recent => {
+            let mut slots = Vec::new();
+            for &slot in recent {
+                if slot < PANEL_SLOTS && !slots.contains(&slot) {
+                    slots.push(slot);
+                }
+            }
+            slots
+        }
+    }
+}
+
+fn displayed_wardrobe_slots() -> Vec<usize> {
+    displayed_wardrobe_slots_for(
+        active_wardrobe_filter(),
+        &settings::favorite_outfit_slots(),
+        &settings::recent_outfit_slots(),
+    )
+}
+
+fn displayed_mix_slots() -> Vec<usize> {
+    (settings::NATIVE_PRESET_SLOTS..PANEL_SLOTS).collect()
+}
+
+fn displayed_panel_slots() -> Vec<usize> {
+    if is_mix_tab() {
+        displayed_mix_slots()
+    } else {
+        displayed_wardrobe_slots()
+    }
+}
+
+pub(crate) fn visible_wardrobe_slots() -> Vec<usize> {
+    let slots = displayed_panel_slots();
+    let first = page() * PAGE_SLOTS;
+    slots.into_iter().skip(first).take(PAGE_SLOTS).collect()
+}
+
+fn wardrobe_pages() -> usize {
+    displayed_panel_slots().len().div_ceil(PAGE_SLOTS).max(1)
+}
+
 fn page() -> usize {
-    (PAGE.load(Relaxed).max(0) as usize).min(PAGES - 1)
+    (PAGE.load(Relaxed).max(0) as usize).min(wardrobe_pages() - 1)
 }
 
 fn show_page(page: usize) {
-    PAGE.store(page.min(PAGES - 1) as isize, Relaxed);
+    PAGE.store(page.min(wardrobe_pages() - 1) as isize, Relaxed);
+}
+
+fn focus_wardrobe_slot(slot: usize) {
+    let display = displayed_panel_slots();
+    let page = display
+        .iter()
+        .position(|&candidate| candidate == slot)
+        .map_or(0, |position| position / PAGE_SLOTS);
+    show_page(page);
+}
+
+fn select_wardrobe_filter(filter: WardrobeFilter) {
+    WARDROBE_FILTER.store(filter as u8, Relaxed);
+    PAGE.store(0, Relaxed);
+    let first = displayed_wardrobe_slots().into_iter().next();
+    SELECTED_SLOT.store(first.unwrap_or(0) as isize, Relaxed);
+    WHEEL_REMAINDER.store(0, Relaxed);
+    bump_selection();
+}
+
+fn wardrobe_filter_rect(index: usize) -> RECT {
+    rect(36, 304 + index as i32 * 24, 128, 22)
+}
+
+fn favorite_selected_rect() -> RECT {
+    rect(36, 376, 128, 22)
+}
+
+fn wardrobe_filter_at(x: i32, y: i32) -> Option<WardrobeFilter> {
+    [
+        WardrobeFilter::All,
+        WardrobeFilter::Favorites,
+        WardrobeFilter::Recent,
+    ]
+    .into_iter()
+    .find_map(|filter| hit_rect(wardrobe_filter_rect(filter as usize), x, y).then_some(filter))
 }
 
 pub fn take_action() -> Option<(PanelAction, usize)> {
@@ -1066,6 +1274,9 @@ pub fn set_open(open: bool) {
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
     reset_interaction_context();
+    *CONFIG_IMPORT_ARMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     WHEEL_REMAINDER.store(0, Relaxed);
     HOOK_LEFT_HELD.store(false, Relaxed);
     POINTER_INSIDE.store(false, Relaxed);
@@ -1080,12 +1291,20 @@ pub fn set_open(open: bool) {
     if open {
         photos::reset();
         SELECTED_PLAYER_OUTFIT.store(-1, Relaxed);
+        SELECTED_PROFILE.store(current_profile_index().unwrap_or(0) as u8, Relaxed);
         focus_panel_context();
         *SELECTION_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let selected =
             preferred_open_slot(LAST_APPLIED_GUEST.load(Relaxed), settings::wardrobe_slot());
+        let display = displayed_panel_slots();
+        let selected = display
+            .iter()
+            .copied()
+            .find(|&slot| slot == selected)
+            .or_else(|| display.first().copied())
+            .unwrap_or(0);
         SELECTED_SLOT.store(selected as isize, Relaxed);
-        show_page(selected / PAGE_SLOTS);
+        focus_wardrobe_slot(selected);
         let foreground = unsafe { GetForegroundWindow() };
         PREVIOUS_FOREGROUND.store(foreground as isize, Relaxed);
         *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
@@ -2164,8 +2383,10 @@ unsafe extern "system" fn window_proc(
 }
 
 fn slot_at(x: i32, y: i32) -> Option<usize> {
-    let (first, end) = visible_slot_bounds();
-    (first..end).find(|&slot| hit_rect(slot_rect(slot - first), x, y))
+    visible_wardrobe_slots()
+        .into_iter()
+        .enumerate()
+        .find_map(|(visible, slot)| hit_rect(slot_rect(visible), x, y).then_some(slot))
 }
 
 fn rect(left: i32, top: i32, width: i32, height: i32) -> RECT {
@@ -2192,17 +2413,133 @@ fn slot_rect(visible: usize) -> RECT {
     )
 }
 
+const MIX_PARTS: [ClothingPart; 7] = [
+    ClothingPart::Whole,
+    ClothingPart::Top,
+    ClothingPart::Outer,
+    ClothingPart::Bottom,
+    ClothingPart::Full,
+    ClothingPart::Feet,
+    ClothingPart::Socks,
+];
+
+fn mix_part_rect(index: usize) -> RECT {
+    rect(
+        CONTENT_X + index as i32 * MIX_PART_STEP,
+        MIX_PART_Y,
+        MIX_PART_W,
+        MIX_PART_H,
+    )
+}
+
+fn mix_part_at(x: i32, y: i32) -> Option<ClothingPart> {
+    MIX_PARTS
+        .iter()
+        .enumerate()
+        .find_map(|(index, &part)| hit_rect(mix_part_rect(index), x, y).then_some(part))
+}
+
 fn tab_rect(tab: PanelTab) -> RECT {
     let row = match tab {
         PanelTab::Wardrobe => 0,
         PanelTab::Protagonist => 1,
         PanelTab::PlayerOutfits => 2,
+        PanelTab::Profiles => 3,
+        PanelTab::Mix => 4,
     };
     rect(TAB_X, TAB_Y + row * TAB_STEP, TAB_W, TAB_H)
 }
 
+fn profile_card_rect(index: usize) -> RECT {
+    rect(CONTENT_X + index as i32 * 148, 132, 136, 92)
+}
+
+fn profile_button_rect(index: usize) -> RECT {
+    let row = (index / 3) as i32;
+    let col = (index % 3) as i32;
+    rect(CONTENT_X + col * 248, 352 + row * 54, 232, 42)
+}
+
+fn profile_button_enabled(index: usize) -> bool {
+    let key = selected_profile_key();
+    match index {
+        0 => key
+            .as_deref()
+            .is_some_and(|key| key == settings::current_profile_key()),
+        1 | 2 | 4 => key.is_some_and(|key| crate::profiles::has_profile_file(&key)),
+        3 => true,
+        5 => true,
+        _ => false,
+    }
+}
+
+fn profile_button_target(index: usize) -> Option<PanelTarget> {
+    if !profile_button_enabled(index) {
+        return None;
+    }
+    Some(match index {
+        0 => PanelTarget::ProfileSave,
+        1 => PanelTarget::ProfileApply,
+        2 => PanelTarget::ProfileExport,
+        3 => PanelTarget::ProfileImportFile,
+        4 => PanelTarget::ProfileCopyCode,
+        5 => PanelTarget::ProfilePasteCode,
+        _ => return None,
+    })
+}
+
+fn selected_profile_index() -> usize {
+    (SELECTED_PROFILE.load(Relaxed) as usize).min(crate::profiles::PROFILE_KEYS.len() - 1)
+}
+
+fn profile_key_for_index(index: usize) -> Option<String> {
+    if index < 4 {
+        return Some(crate::profiles::PROFILE_KEYS[index].0.to_owned());
+    }
+    let current = settings::current_profile_key();
+    current.starts_with("custom-").then_some(current)
+}
+
+fn selected_profile_key() -> Option<String> {
+    profile_key_for_index(selected_profile_index())
+}
+
+fn profile_index_for_key(key: &str) -> usize {
+    if key.starts_with("custom-") {
+        return 4;
+    }
+    crate::profiles::PROFILE_KEYS
+        .iter()
+        .position(|(candidate, _)| *candidate == key)
+        .unwrap_or(0)
+}
+
+fn profile_display_label(key: &str) -> String {
+    if let Some(slot) = key.strip_prefix("custom-") {
+        return format!("自定义槽 {slot}");
+    }
+    crate::profiles::PROFILE_KEYS
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map_or_else(|| key.to_owned(), |(_, label)| (*label).to_owned())
+}
+
+fn current_profile_index() -> Option<usize> {
+    let key = settings::current_profile_key();
+    if key.starts_with("custom-") {
+        return Some(4);
+    }
+    crate::profiles::PROFILE_KEYS
+        .iter()
+        .position(|(candidate, _)| *candidate == key.as_str())
+}
+
 fn language_button_rect() -> RECT {
     rect(36, 402, 128, 30)
+}
+
+fn sidebar_title_rect() -> RECT {
+    rect(36, 82, 128, 24)
 }
 
 fn tab_at(x: i32, y: i32) -> Option<PanelTab> {
@@ -2213,7 +2550,9 @@ fn tab_at(x: i32, y: i32) -> Option<PanelTab> {
 
 fn nav_rect(tab: PanelTab, direction: PageDirection) -> RECT {
     let top = match tab {
-        PanelTab::Wardrobe | PanelTab::PlayerOutfits => PAGE_NAV_Y,
+        PanelTab::Wardrobe | PanelTab::PlayerOutfits | PanelTab::Profiles | PanelTab::Mix => {
+            PAGE_NAV_Y
+        }
         PanelTab::Protagonist => MODEL_NAV_Y,
     };
     let left = match direction {
@@ -2225,9 +2564,10 @@ fn nav_rect(tab: PanelTab, direction: PageDirection) -> RECT {
 
 fn page_position(tab: PanelTab) -> (usize, usize) {
     match tab {
-        PanelTab::Wardrobe => (page(), PAGES),
+        PanelTab::Wardrobe => (page(), wardrobe_pages()),
+        PanelTab::Mix => (page(), wardrobe_pages()),
         PanelTab::Protagonist => (protagonist_page(), PROTAGONIST_PAGES),
-        PanelTab::PlayerOutfits => (0, 1),
+        PanelTab::PlayerOutfits | PanelTab::Profiles => (0, 1),
     }
 }
 
@@ -2251,8 +2591,9 @@ fn scroll_panel(step: isize) {
     reset_interaction_context();
     match tab {
         PanelTab::Wardrobe => show_page(next),
+        PanelTab::Mix => show_page(next),
         PanelTab::Protagonist => PROTAGONIST_PAGE.store(next as u8, Relaxed),
-        PanelTab::PlayerOutfits => return,
+        PanelTab::PlayerOutfits | PanelTab::Profiles => return,
     }
     set_status(format!("第 {} / {} 页 · 单击选中", next + 1, pages));
 }
@@ -2338,7 +2679,23 @@ fn panel_target_at(x: i32, y: i32) -> Option<PanelTarget> {
         return Some(PanelTarget::Language);
     }
     let tab = panel_tab();
+    if tab == PanelTab::Profiles {
+        if let Some(index) = (0..crate::profiles::PROFILE_KEYS.len())
+            .find(|&index| hit_rect(profile_card_rect(index), x, y))
+        {
+            return Some(PanelTarget::Profile(index));
+        }
+        return (0..6)
+            .find(|&index| hit_rect(profile_button_rect(index), x, y))
+            .and_then(profile_button_target);
+    }
     if tab == PanelTab::PlayerOutfits {
+        if hit_rect(wardrobe_button_rect(2), x, y) {
+            return Some(PanelTarget::ConfigExport);
+        }
+        if hit_rect(wardrobe_button_rect(3), x, y) && settings::has_settings_backup() {
+            return Some(PanelTarget::ConfigImport);
+        }
         if let Some(index) =
             (0..settings::USER_PRESET_SLOTS).find(|&index| hit_rect(slot_rect(index), x, y))
         {
@@ -2353,12 +2710,37 @@ fn panel_target_at(x: i32, y: i32) -> Option<PanelTarget> {
             })
             .and_then(player_outfit_action);
     }
+    if tab == PanelTab::Wardrobe {
+        if let Some(filter) = wardrobe_filter_at(x, y) {
+            return Some(PanelTarget::Filter(filter));
+        }
+        if hit_rect(favorite_selected_rect(), x, y) && visible_outfit_selection().is_some() {
+            return Some(PanelTarget::ToggleFavorite);
+        }
+    }
+    if tab == PanelTab::Mix {
+        if let Some(part) = mix_part_at(x, y) {
+            return Some(PanelTarget::Part(part));
+        }
+    }
     if let Some(direction) = page_at(tab, x, y) {
         return Some(PanelTarget::Page(tab, direction));
     }
     if tab == PanelTab::Protagonist {
         if model_apply_at(x, y) {
             return selected_model_to_apply().map(|(action, _)| PanelTarget::ApplyModel(action));
+        }
+        if hit_rect(restore_original_rect(), x, y) {
+            return Some(PanelTarget::WardrobeAction(
+                PanelAction::RestoreOriginal,
+                None,
+            ));
+        }
+        if hit_rect(diagnostics_rect(), x, y) {
+            return Some(PanelTarget::WardrobeAction(
+                PanelAction::ExportDiagnostics,
+                None,
+            ));
         }
         if let Some(button) = photo_button(x, y) {
             return selected_photo()
@@ -2379,7 +2761,7 @@ fn panel_target_at(x: i32, y: i32) -> Option<PanelTarget> {
     match action_at(x, y)? {
         PanelAction::Close => Some(PanelTarget::Close),
         PanelAction::Apply => visible_outfit_selection()
-            .filter(|&slot| entry_filled(slot))
+            .filter(|&slot| outfit_can_apply(slot))
             .map(|slot| PanelTarget::WardrobeAction(PanelAction::Apply, Some(slot))),
         action => Some(PanelTarget::WardrobeAction(action, None)),
     }
@@ -2411,7 +2793,7 @@ fn hover_prefetch_ready(since: Instant, now: Instant) -> bool {
 
 /// A wardrobe slot that has been under the cursor long enough to be worth prefetching.
 pub(crate) fn hovered_outfit_slot() -> Option<usize> {
-    if panel_tab() != PanelTab::Wardrobe {
+    if !matches!(panel_tab(), PanelTab::Wardrobe | PanelTab::Mix) {
         return None;
     }
     let target = stable_hover_target()?;
@@ -2526,6 +2908,14 @@ fn model_close_rect() -> RECT {
     rect(816, MODEL_ACTION_Y, 112, ACTION_H)
 }
 
+fn restore_original_rect() -> RECT {
+    rect(200, MODEL_ACTION_Y, 188, ACTION_H)
+}
+
+fn diagnostics_rect() -> RECT {
+    rect(398, MODEL_ACTION_Y, 178, ACTION_H)
+}
+
 fn model_apply_rect() -> RECT {
     rect(
         MODEL_APPLY_LEFT,
@@ -2601,16 +2991,72 @@ fn photo_button_enabled(button: usize, slot: usize) -> bool {
 
 fn visible_outfit_selection() -> Option<usize> {
     let slot = selected_slot();
-    let (start, end) = visible_slot_bounds();
-    (start..end).contains(&slot).then_some(slot)
+    visible_wardrobe_slots()
+        .into_iter()
+        .any(|visible| visible == slot)
+        .then_some(slot)
+}
+
+fn outfit_can_apply(slot: usize) -> bool {
+    entry_filled(slot)
+        && (!is_mix_tab() || crate::wears::guest_outfit_has_part(slot, selected_part()))
 }
 
 fn apply_outfit(action: PanelAction, slot: usize, label: String) {
+    if action == PanelAction::Apply
+        && is_mix_tab()
+        && !crate::wears::guest_outfit_has_part(slot, selected_part())
+    {
+        set_status(format!(
+            "{} 缺少“{}”组件，请选择其他服装或部位",
+            entry_label(slot),
+            selected_part().label()
+        ));
+        return;
+    }
     if request_action(action, Some(slot)) {
+        if action == PanelAction::Apply {
+            settings::record_recent_outfit(slot);
+        }
         begin_progress(format!("正在准备 {label}"));
         set_status(format!("正在穿戴 {label}"));
         set_open(false);
     }
+}
+
+fn apply_profile_index(index: usize) {
+    let Some(key) = profile_key_for_index(index) else {
+        set_status("请先切换到要使用的自定义模型槽，再管理该独立档案");
+        return;
+    };
+    let Some(&(_, _)) = crate::profiles::PROFILE_KEYS.get(index) else {
+        return;
+    };
+    let label = profile_display_label(&key);
+    match crate::profiles::apply_profile(&key) {
+        Ok(()) => {
+            SELECTED_PROFILE.store(index as u8, Relaxed);
+            set_status(format!("已应用 {label} 独立档案；设置将在游戏内自动生效"));
+            set_open(false);
+        }
+        Err(reason) => set_status(format!("无法应用 {label} 档案：{reason}")),
+    }
+}
+
+fn profile_import_needs_confirmation(record: &crate::profiles::ProfileRecord, source: u8) -> bool {
+    let now = Instant::now();
+    let mut preview = PROFILE_IMPORT_PREVIEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let confirmed = preview.as_ref().is_some_and(|(pending, kind, until)| {
+        *kind == source && *until >= now && pending == record
+    });
+    if confirmed {
+        *preview = None;
+    } else {
+        *preview = Some((record.clone(), source, now + Duration::from_secs(20)));
+    }
+    !confirmed
 }
 
 fn clicked(target: PanelTarget, double_click: bool) {
@@ -2623,6 +3069,8 @@ fn clicked(target: PanelTarget, double_click: bool) {
                 PanelTab::Wardrobe => "单击选中 · 双击穿戴 · 滚轮翻页",
                 PanelTab::Protagonist => "单击选中 · 双击切换 · 滚轮翻页",
                 PanelTab::PlayerOutfits => "选一个槽位，再保存当前穿搭",
+                PanelTab::Profiles => "每个角色独立保存档案；支持文件与分享码",
+                PanelTab::Mix => "先选替换部件，再单击服装 · 双击穿戴 · 滚轮翻页",
             });
         }
         PanelTarget::Page(_, direction) => {
@@ -2642,6 +3090,219 @@ fn clicked(target: PanelTarget, double_click: bool) {
                 } else {
                     "语言设置保存失败"
                 });
+            }
+        }
+        PanelTarget::Profile(index) => {
+            SELECTED_PROFILE.store(index as u8, Relaxed);
+            bump_selection();
+            let Some(&(_, fallback_label)) = crate::profiles::PROFILE_KEYS.get(index) else {
+                return;
+            };
+            let key = profile_key_for_index(index);
+            let label = key
+                .as_deref()
+                .map_or_else(|| fallback_label.to_owned(), profile_display_label);
+            if double_click
+                && key
+                    .as_deref()
+                    .is_some_and(|key| crate::profiles::has_profile_file(key))
+            {
+                apply_profile_index(index);
+            } else {
+                set_status(format!(
+                    "已选 {label} 档案 · {}",
+                    if key
+                        .as_deref()
+                        .is_some_and(|key| crate::profiles::has_profile_file(key))
+                    {
+                        "已保存"
+                    } else if index == 4 && key.is_none() {
+                        "请先切换到自定义模型"
+                    } else {
+                        "未保存"
+                    }
+                ));
+            }
+        }
+        PanelTarget::ProfileSave => {
+            let Some(key) = selected_profile_key() else {
+                set_status("请先切换到要保存的自定义模型槽");
+                return;
+            };
+            let label = profile_display_label(&key);
+            match crate::profiles::save_current_profile(&key) {
+                Ok(_) => set_status(format!("已保存独立的 {label} 角色档案")),
+                Err(reason) => set_status(format!("保存 {label} 档案失败：{reason}")),
+            }
+        }
+        PanelTarget::ProfileApply => apply_profile_index(selected_profile_index()),
+        PanelTarget::ProfileExport => {
+            let Some(key) = selected_profile_key() else {
+                set_status("请先切换到要导出的自定义模型槽");
+                return;
+            };
+            let label = profile_display_label(&key);
+            match crate::profiles::export_profile(&key) {
+                Ok((path, code)) => {
+                    let name = path
+                        .file_name()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "角色档案".to_owned());
+                    set_status(format!(
+                        "已导出 {label} 档案：{name}（分享码 {} 字符，可点“复制分享码”）",
+                        code.len()
+                    ));
+                }
+                Err(reason) => set_status(format!("导出 {label} 档案失败：{reason}")),
+            }
+        }
+        PanelTarget::ProfileImportFile => {
+            match crate::profiles::choose_profile_file(HWND_VALUE.load(Relaxed) as HWND) {
+                Ok(Some(record)) => {
+                    let label = profile_display_label(&record.key);
+                    if profile_import_needs_confirmation(&record, 0) {
+                        set_status(format!(
+                            "已选择有效的 {label} 档案；20 秒内再次点击“导入档案”确认覆盖"
+                        ));
+                    } else {
+                        match crate::profiles::save_record(&record) {
+                            Ok(_) => {
+                                let index = profile_index_for_key(&record.key);
+                                SELECTED_PROFILE.store(index as u8, Relaxed);
+                                set_status(format!("已导入 {label} 角色档案"));
+                            }
+                            Err(reason) => set_status(format!("导入档案失败：{reason}")),
+                        }
+                    }
+                }
+                Ok(None) => set_status("已取消导入角色档案"),
+                Err(reason) => set_status(format!("无法导入角色档案：{reason}")),
+            }
+        }
+        PanelTarget::ProfileCopyCode => {
+            let Some(key) = selected_profile_key() else {
+                set_status("请先切换到要复制分享码的自定义模型槽");
+                return;
+            };
+            let label = profile_display_label(&key);
+            match crate::profiles::copy_share_code(&key) {
+                Ok(code) => set_status(format!(
+                    "已复制 {label} 分享码（{} 字符），可直接发给同版本玩家",
+                    code.len()
+                )),
+                Err(reason) => set_status(format!("复制分享码失败：{reason}")),
+            }
+        }
+        PanelTarget::ProfilePasteCode => match crate::profiles::read_share_code_clipboard() {
+            Ok(record) => {
+                let label = profile_display_label(&record.key);
+                if profile_import_needs_confirmation(&record, 1) {
+                    set_status(format!(
+                        "剪贴板是有效的 {label} 分享码；20 秒内再次点击“粘贴分享码”确认导入"
+                    ));
+                } else {
+                    match crate::profiles::save_record(&record) {
+                        Ok(_) => {
+                            let index = profile_index_for_key(&record.key);
+                            SELECTED_PROFILE.store(index as u8, Relaxed);
+                            set_status(format!("已从分享码导入 {label} 角色档案"));
+                        }
+                        Err(reason) => set_status(format!("导入分享码失败：{reason}")),
+                    }
+                }
+            }
+            Err(reason) => set_status(format!("无法读取分享码：{reason}")),
+        },
+        PanelTarget::Part(part) => {
+            SELECTED_PART.store(part as u8, Relaxed);
+            bump_selection();
+            let slot = selected_slot();
+            if crate::wears::guest_outfit_has_part(slot, part) {
+                set_status(format!(
+                    "当前替换部件：{} · 单击服装选择，双击直接穿戴",
+                    part.label()
+                ));
+            } else {
+                set_status(format!(
+                    "当前替换部件：{} · 当前服装缺此部件，请选择未标记“缺部件”的服装",
+                    part.label()
+                ));
+            }
+        }
+        PanelTarget::Filter(filter) => {
+            select_wardrobe_filter(filter);
+            let count = displayed_wardrobe_slots().len();
+            set_status(match filter {
+                WardrobeFilter::All => format!("已显示全部服装 · {count} 套"),
+                WardrobeFilter::Favorites => {
+                    format!("已筛选收藏 · {count} 套")
+                }
+                WardrobeFilter::Recent => {
+                    format!("最近使用 · {count} 套（最新在前）")
+                }
+            });
+        }
+        PanelTarget::ToggleFavorite => {
+            if let Some(slot) = visible_outfit_selection() {
+                match settings::toggle_favorite_outfit(slot) {
+                    Some(favorite) => {
+                        if active_wardrobe_filter() == WardrobeFilter::Favorites && !favorite {
+                            let first = displayed_wardrobe_slots().into_iter().next();
+                            SELECTED_SLOT.store(first.unwrap_or(0) as isize, Relaxed);
+                            show_page(0);
+                        }
+                        bump_selection();
+                        set_status(format!(
+                            "{} {}",
+                            if favorite {
+                                "已收藏"
+                            } else {
+                                "已取消收藏"
+                            },
+                            entry_label(slot)
+                        ));
+                    }
+                    None => set_status("收藏状态保存失败，原收藏保持不变"),
+                }
+            }
+        }
+        PanelTarget::ConfigExport => match settings::export_settings_backup() {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "配置备份".to_owned());
+                set_status(format!("配置已导出：{name}"));
+            }
+            Err(reason) => set_status(format!("导出配置失败：{reason}")),
+        },
+        PanelTarget::ConfigImport => {
+            let now = Instant::now();
+            let confirmed = {
+                let mut armed = CONFIG_IMPORT_ARMED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if armed.is_some_and(|until| now <= until) {
+                    *armed = None;
+                    true
+                } else {
+                    *armed = Some(now + Duration::from_secs(8));
+                    false
+                }
+            };
+            if confirmed {
+                match settings::restore_latest_settings_backup() {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|value| value.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "最近配置".to_owned());
+                        set_status(format!("已恢复配置：{name}"));
+                    }
+                    Err(reason) => set_status(format!("恢复配置失败：{reason}")),
+                }
+            } else {
+                set_status("请在 8 秒内再次点击“导入最近”确认恢复；不会改动游戏存档");
             }
         }
         PanelTarget::Close => set_open(false),
@@ -2695,8 +3356,17 @@ fn clicked(target: PanelTarget, double_click: bool) {
             SELECTED_SLOT.store(slot as isize, Relaxed);
             bump_selection();
             let label = entry_label(slot);
-            if double_click && entry_filled(slot) {
+            if double_click && outfit_can_apply(slot) {
                 apply_outfit(PanelAction::Apply, slot, label);
+            } else if double_click
+                && is_mix_tab()
+                && !crate::wears::guest_outfit_has_part(slot, selected_part())
+            {
+                set_status(format!(
+                    "{} 缺少“{}”组件，请选择其他服装或部位",
+                    label,
+                    selected_part().label()
+                ));
             } else {
                 set_status(format!("已选 {label}"));
             }
@@ -2718,6 +3388,18 @@ fn clicked(target: PanelTarget, double_click: bool) {
             (PanelAction::Apply, Some(slot)) => apply_outfit(action, slot, entry_label(slot)),
             (PanelAction::ApplyPlayerOutfit, Some(slot)) => {
                 apply_outfit(action, slot, settings::slot_label(slot))
+            }
+            (PanelAction::RestoreOriginal, _) => {
+                if request_action(action, None) {
+                    begin_progress("正在完整恢复原版露西亚");
+                    set_status("正在清理 Mod 缓存并恢复原版模型与穿搭");
+                    set_open(false);
+                }
+            }
+            (PanelAction::ExportDiagnostics, _) => {
+                if request_action(action, None) {
+                    set_status("正在导出诊断日志");
+                }
             }
             _ => {
                 request_action(action, slot);
@@ -2769,11 +3451,71 @@ fn localize_ui(value: &str) -> String {
 fn localize_english(value: &str) -> String {
     const EXACT: &[(&str, &str)] = &[
         ("造型工作台", "STYLE STUDIO"),
+        ("衣橱视图", "OUTFIT VIEWS"),
+        ("☆ 收藏当前", "☆ Favorite"),
+        ("★ 已收藏", "★ Favorited"),
+        ("导出配置", "Export Config"),
+        ("导入最近", "Import Latest"),
+        ("保存当前", "Save Current"),
+        ("应用档案", "Apply Profile"),
+        ("导出档案", "Export Profile"),
+        ("导入档案", "Import Profile"),
+        ("复制分享码", "Copy Share Code"),
+        ("粘贴分享码", "Paste Share Code"),
+        ("当前角色", "Current Character"),
+        ("独立档案", "Independent Profile"),
+        ("MANDYLOVE++ · 角色档案", "MANDY'S CHARACTER STUDIO · PROFILES"),
+        (
+            "每个角色独立保存模型、体型、当前服装选择、套装库、收藏与最近记录。",
+            "Each character independently stores model, body, outfit selection, outfit libraries, favorites and recents.",
+        ),
+        (
+            "档案仅包含稳定模型/服装哈希，不包含游戏存档、账号或运行地址；导入会先校验，失败不改当前配置。",
+            "Profiles contain stable model/outfit hashes only, never game saves, accounts or runtime addresses. Imports are validated before any current setting changes.",
+        ),
+        (
+            "单击选择档案 · 双击已保存档案可直接应用 · 导出和分享码完全离线",
+            "Click to select · Double-click a saved profile to apply · Export and share codes work offline",
+        ),
+        ("已显示全部服装", "Showing all outfits"),
+        ("已筛选收藏", "Favorites filter"),
+        ("最近使用", "Recent"),
+        ("已取消收藏", "Removed favorite"),
+        ("已收藏", "Favorited"),
+        ("收藏状态保存失败，原收藏保持不变", "Could not save favorite; previous state kept"),
+        ("配置已导出：", "Config exported: "),
+        ("导出配置失败：", "Config export failed: "),
+        (
+            "请在 8 秒内再次点击“导入最近”确认恢复；不会改动游戏存档",
+            "Click Import Latest again within 8 seconds to confirm; game saves are unchanged",
+        ),
+        ("已恢复配置：", "Config restored: "),
+        ("恢复配置失败：", "Config restore failed: "),
+        (
+            "还没有收藏服装：选中一套后点击左侧“☆ 收藏当前”",
+            "No favorites yet: select an outfit, then click ☆ Favorite on the left",
+        ),
+        (
+            "还没有最近使用记录：应用一套服装后会自动出现在这里",
+            "No recent outfits yet: applied outfits will appear here automatically",
+        ),
         ("滚轮翻页", "Scroll to browse"),
         ("= 或 Esc 关闭", "= or Esc to close"),
         ("整套服装", "Outfits"),
+        ("组件混搭", "Mix & Match"),
         ("人物模型", "Characters"),
         ("我的套装", "My Outfits"),
+        ("角色档案", "Profiles"),
+        ("整套", "Full Outfit"),
+        ("上衣", "Top"),
+        ("外套", "Outerwear"),
+        ("下装", "Bottom"),
+        ("连体装", "One-piece"),
+        ("全身", "One-piece"),
+        ("鞋子", "Shoes"),
+        ("袜子", "Socks"),
+        ("缺部件", "Missing part"),
+        ("穿戴部件", "Apply Part"),
         ("穿戴所选", "Apply Selected"),
         ("裸装", "Nude"),
         ("切换衣服", "Toggle Outfit"),
@@ -2798,14 +3540,69 @@ fn localize_english(value: &str) -> String {
         ("已就绪", "Ready"),
         ("待加载", "Not loaded"),
         ("已保存", "Saved"),
+        ("未保存", "Not saved"),
+        ("全部", "All"),
+        ("收藏", "Favorites"),
+        ("最近", "Recent"),
         ("空槽", "Empty"),
         ("使用中", "Active"),
         ("点击卡片选择", "Click a card to select"),
         ("应用所选模型", "Apply Selected Model"),
+        ("完整恢复原版", "Full Restore"),
+        ("导出诊断", "Export Diagnostics"),
+        ("正在完整恢复原版露西亚", "Restoring original Lucia"),
+        ("正在清理 Mod 缓存并恢复原版模型与穿搭", "Clearing Mod caches and restoring native appearance"),
+        ("正在释放模型与服装缓存", "Releasing model and outfit caches"),
+        ("正在等待游戏应用原版露西亚", "Waiting for the game to apply original Lucia"),
         ("选空槽 → 查找 → 保存", "Select empty slot → Find → Save"),
         (
             "单击选中 · 双击穿戴 · 滚轮翻页",
             "Click to select · Double-click to apply · Scroll to browse",
+        ),
+        (
+            "先选替换部件，再单击服装 · 双击穿戴 · 滚轮翻页",
+            "Choose a part, click an outfit, then double-click to apply · Scroll to browse",
+        ),
+        (
+            "选择部件，再双击服装只替换该部位；其余穿搭与发型妆容保留。",
+            "Choose a part, then double-click an outfit to replace only that part; all other clothes, hair and make-up stay.",
+        ),
+        (
+            "单击服装选择 · 双击穿戴所选部件 · 保存当前穿搭可保留混搭结果",
+            "Click an outfit to select · Double-click to apply that part · Save Current Outfit to keep the mix",
+        ),
+        ("当前替换部件：", "Active part: "),
+        (
+            "当前服装缺此部件，请选择未标记“缺部件”的服装",
+            "This outfit lacks that part; choose one not marked Missing part",
+        ),
+        (
+            "单击服装选择，双击直接穿戴",
+            "Click an outfit to select, or double-click to apply",
+        ),
+        (
+            "MANDYLOVE++ · 组件混搭",
+            "MANDY'S CHARACTER STUDIO · MIX & MATCH",
+        ),
+        ("套精选 · 当前", " curated · Active "),
+        (
+            "没有可用的精选服装组件",
+            "No curated clothing components are available",
+        ),
+        ("这套记录没有“", "This record has no “"),
+        (
+            "”组件，请改选其他部位或整套",
+            "”; choose another part or Full Outfit",
+        ),
+        ("缺少“", " lacks “"),
+        (
+            "”组件，请选择其他服装或部位",
+            "”; choose another outfit or part",
+        ),
+        ("正在直接加载 ", "Loading "),
+        (
+            "”；不需要先遇到来源角色，当前模型的脸和身体保持固定",
+            "”; no source NPC needs to be nearby, and the current model identity stays fixed.",
         ),
         (
             "单击选中 · 双击切换 · 滚轮翻页",
@@ -3094,16 +3891,18 @@ unsafe fn make_font(height: i32, weight: u32) -> HFONT {
     }
 }
 
-const PANEL_TABS: [(PanelTab, &str); 3] = [
+const PANEL_TABS: [(PanelTab, &str); 5] = [
     (PanelTab::Wardrobe, "整套服装"),
     (PanelTab::Protagonist, "人物模型"),
     (PanelTab::PlayerOutfits, "我的套装"),
+    (PanelTab::Profiles, "角色档案"),
+    (PanelTab::Mix, "组件混搭"),
 ];
 
 unsafe fn paint_tabs(hdc: HDC, font: HFONT, small: HFONT) {
     unsafe {
         round_rect_colored(hdc, rect(24, 78, 152, 418), 14, SURFACE, BORDER, 1);
-        text_in_rect(hdc, rect(36, 88, 128, 26), "造型工作台", small, GOLD, false);
+        text_in_rect(hdc, sidebar_title_rect(), "造型工作台", small, GOLD, false);
         text_in_rect(
             hdc,
             rect(36, 440, 128, 20),
@@ -3169,6 +3968,42 @@ unsafe fn paint_tabs(hdc: HDC, font: HFONT, small: HFONT) {
                 );
             }
         }
+    }
+    if panel_tab() == PanelTab::Wardrobe {
+        text_in_rect(hdc, rect(36, 282, 128, 20), "衣橱视图", small, GOLD, false);
+        let favorites = settings::favorite_outfit_slots().len();
+        let recent = settings::recent_outfit_slots().len();
+        for (filter, label) in [
+            (WardrobeFilter::All, format!("全部 · {PANEL_SLOTS}")),
+            (WardrobeFilter::Favorites, format!("收藏 · {favorites}")),
+            (WardrobeFilter::Recent, format!("最近 · {recent}")),
+        ] {
+            paint_button(
+                hdc,
+                wardrobe_filter_rect(filter as usize),
+                &label,
+                small,
+                PanelTarget::Filter(filter).motion(),
+                true,
+                active_wardrobe_filter() == filter,
+                false,
+            );
+        }
+        let favorite_slot = visible_outfit_selection();
+        paint_button(
+            hdc,
+            favorite_selected_rect(),
+            if favorite_slot.is_some_and(settings::is_favorite_outfit) {
+                "★ 已收藏"
+            } else {
+                "☆ 收藏当前"
+            },
+            small,
+            PanelTarget::ToggleFavorite.motion(),
+            favorite_slot.is_some(),
+            false,
+            false,
+        );
     }
 }
 
@@ -3295,6 +4130,173 @@ unsafe fn paint_panel_status(hdc: HDC, font: HFONT, default: &str) {
     }
 }
 
+unsafe fn paint_mix_page(
+    hdc: HDC,
+    title: HFONT,
+    body: HFONT,
+    small: HFONT,
+    detail: HFONT,
+    tiny: HFONT,
+) {
+    let part = selected_part();
+    let selected = visible_outfit_selection();
+    let visible_slots = visible_wardrobe_slots();
+    let pulse = selection_pulse();
+    unsafe {
+        round_rect_colored(hdc, rect(34, 18, 36, 32), 10, SURFACE_SELECTED, GOLD, 2);
+        text_in_rect(hdc, rect(34, 18, 36, 32), "M", title, GOLD_BRIGHT, true);
+        text_in_rect(
+            hdc,
+            rect(82, 16, 560, 36),
+            "MANDYLOVE++ · 组件混搭",
+            title,
+            TEXT,
+            false,
+        );
+        text_in_rect(
+            hdc,
+            rect(660, 22, 276, 26),
+            &format!(
+                "{} 套精选 · 当前 {}",
+                roster::GUEST_OUTFITS.len(),
+                part.label()
+            ),
+            detail,
+            TEXT_MUTED,
+            true,
+        );
+
+        for (index, candidate) in MIX_PARTS.into_iter().enumerate() {
+            paint_button(
+                hdc,
+                mix_part_rect(index),
+                candidate.label(),
+                small,
+                PanelTarget::Part(candidate).motion(),
+                true,
+                part == candidate,
+                false,
+            );
+        }
+
+        for (visible, slot) in visible_slots.iter().copied().enumerate() {
+            let bounds = slot_rect(visible);
+            let selected_card = Some(slot) == selected;
+            let has_part = crate::wears::guest_outfit_has_part(slot, part);
+            let owned = slot_resources_loaded(slot);
+            let (hover, press) = interaction_levels(slot_motion(slot));
+            let mut fill = if selected_card {
+                mix_color(SURFACE_SELECTED, SURFACE_PRIMARY_HOVER, hover.min(120) / 3)
+            } else if has_part {
+                mix_color(SURFACE, SURFACE_HOVER, hover)
+            } else {
+                mix_color(SURFACE_DANGER, SURFACE_HOVER, hover / 2)
+            };
+            fill = mix_color(fill, INK_PRESSED, press / 5);
+            let border = if selected_card {
+                mix_color(GOLD, GOLD_BRIGHT, pulse.max(hover / 2))
+            } else if has_part {
+                mix_color(BORDER, BORDER_HOVER, hover)
+            } else {
+                mix_color(ROSE, BORDER_HOVER, hover / 2)
+            };
+            round_rect_colored(
+                hdc,
+                bounds,
+                12,
+                fill,
+                border,
+                if selected_card || hover > 96 { 2 } else { 1 },
+            );
+            if selected_card {
+                round_rect_colored(
+                    hdc,
+                    rect(bounds.left + 7, bounds.top + 11, 3, SLOT_H - 22),
+                    2,
+                    GOLD_BRIGHT,
+                    NO_BORDER,
+                    1,
+                );
+            }
+            let (source, description) = guest_outfit(slot).map_or_else(
+                || ("未知来源".to_string(), "无效服装".to_string()),
+                |outfit| (outfit.category.to_string(), outfit.label.to_string()),
+            );
+            let source = if settings::is_favorite_outfit(slot) {
+                format!("★ {source}")
+            } else {
+                source
+            };
+            let source = shorten(&source, 10);
+            let description = if settings::ui_is_english() {
+                localize_english(&description)
+            } else {
+                description
+            };
+            let description = shorten(&description, 15);
+            let (state, state_color, state_bg) = if !has_part {
+                ("缺部件", ROSE, SURFACE_DANGER)
+            } else if owned {
+                ("已就绪", SUCCESS, SUCCESS_BG)
+            } else {
+                ("待加载", WARNING, WARNING_BG)
+            };
+            let text_color = if has_part { TEXT } else { TEXT_DIM };
+            text_in_rect(
+                hdc,
+                rect(bounds.left + 16, bounds.top + 4, SLOT_W - 102, 18),
+                &source,
+                detail,
+                if selected_card { GOLD_BRIGHT } else { GOLD_DIM },
+                false,
+            );
+            text_in_rect(
+                hdc,
+                rect(bounds.left + 16, bounds.top + 23, SLOT_W - 102, 26),
+                &description,
+                small,
+                text_color,
+                false,
+            );
+            let state_rect = rect(bounds.left + SLOT_W - 86, bounds.top + 14, 72, 24);
+            round_rect_colored(hdc, state_rect, 11, state_bg, state_color, 1);
+            text_in_rect(hdc, state_rect, state, tiny, state_color, true);
+        }
+
+        if visible_slots.is_empty() {
+            text_in_rect(
+                hdc,
+                rect(CONTENT_X, 250, CONTENT_RIGHT - CONTENT_X, 70),
+                "没有可用的精选服装组件",
+                body,
+                TEXT_MUTED,
+                true,
+            );
+        }
+
+        paint_pagination(hdc, PanelTab::Mix, detail);
+        for (index, (action, label)) in WARDROBE_BUTTONS.into_iter().enumerate() {
+            let primary = action == PanelAction::Apply;
+            let enabled = !primary || selected.is_some_and(outfit_can_apply);
+            paint_button(
+                hdc,
+                wardrobe_button_rect(index),
+                if primary { "穿戴部件" } else { label },
+                small,
+                action_motion(action),
+                enabled,
+                primary,
+                action == PanelAction::Naked,
+            );
+        }
+        paint_panel_status(
+            hdc,
+            detail,
+            "单击服装选择 · 双击穿戴所选部件 · 保存当前穿搭可保留混搭结果",
+        );
+    }
+}
+
 unsafe fn paint_player_outfits(hdc: HDC, title: HFONT, body: HFONT, detail: HFONT) {
     let selected = player_outfit_slot();
     unsafe {
@@ -3357,6 +4359,26 @@ unsafe fn paint_player_outfits(hdc: HDC, title: HFONT, body: HFONT, detail: HFON
                 false,
             );
         }
+        paint_button(
+            hdc,
+            wardrobe_button_rect(2),
+            "导出配置",
+            detail,
+            PanelTarget::ConfigExport.motion(),
+            true,
+            false,
+            false,
+        );
+        paint_button(
+            hdc,
+            wardrobe_button_rect(3),
+            "导入最近",
+            detail,
+            PanelTarget::ConfigImport.motion(),
+            settings::has_settings_backup(),
+            false,
+            true,
+        );
         paint_panel_status(
             hdc,
             detail,
@@ -3364,6 +4386,149 @@ unsafe fn paint_player_outfits(hdc: HDC, title: HFONT, body: HFONT, detail: HFON
         );
     }
 }
+
+const PROFILE_BUTTON_LABELS: [&str; 6] = [
+    "保存当前",
+    "应用档案",
+    "导出档案",
+    "导入档案",
+    "复制分享码",
+    "粘贴分享码",
+];
+
+unsafe fn paint_profiles_page(hdc: HDC, title: HFONT, body: HFONT, small: HFONT, detail: HFONT) {
+    let selected = selected_profile_index();
+    let current = current_profile_index();
+    unsafe {
+        text_in_rect(
+            hdc,
+            rect(34, 16, 520, 40),
+            "MANDYLOVE++ · 角色档案",
+            title,
+            TEXT,
+            false,
+        );
+        text_in_rect(
+            hdc,
+            rect(CONTENT_X, 88, 720, 34),
+            "每个角色独立保存模型、体型、当前服装选择、套装库、收藏与最近记录。",
+            detail,
+            TEXT_MUTED,
+            false,
+        );
+        for (index, &(_, label)) in crate::profiles::PROFILE_KEYS.iter().enumerate() {
+            let bounds = profile_card_rect(index);
+            let selected_card = index == selected;
+            let is_current = Some(index) == current;
+            let saved = profile_key_for_index(index)
+                .is_some_and(|key| crate::profiles::has_profile_file(&key));
+            let card_label = if index == 4 {
+                profile_key_for_index(index).map_or_else(
+                    || label.to_owned(),
+                    |key| {
+                        key.strip_prefix("custom-")
+                            .map_or_else(|| label.to_owned(), |slot| format!("自定义槽 {slot}"))
+                    },
+                )
+            } else {
+                label.to_owned()
+            };
+            let (hover, press) = interaction_levels(PanelTarget::Profile(index).motion());
+            let fill = if selected_card {
+                mix_color(SURFACE_SELECTED, SURFACE_PRIMARY_HOVER, hover / 3)
+            } else {
+                mix_color(SURFACE, SURFACE_HOVER, hover)
+            };
+            let fill = mix_color(fill, INK_PRESSED, press / 5);
+            round_rect_colored(
+                hdc,
+                bounds,
+                14,
+                fill,
+                if selected_card { GOLD_BRIGHT } else { BORDER },
+                if selected_card { 2 } else { 1 },
+            );
+            text_in_rect(
+                hdc,
+                rect(bounds.left + 12, bounds.top + 8, 112, 28),
+                &card_label,
+                body,
+                TEXT,
+                false,
+            );
+            text_in_rect(
+                hdc,
+                rect(bounds.left + 12, bounds.top + 40, 112, 20),
+                if saved { "已保存" } else { "未保存" },
+                detail,
+                if saved { SUCCESS } else { TEXT_DIM },
+                false,
+            );
+            text_in_rect(
+                hdc,
+                rect(bounds.left + 12, bounds.top + 63, 112, 20),
+                if is_current {
+                    "当前角色"
+                } else {
+                    "独立档案"
+                },
+                detail,
+                if is_current { GOLD_BRIGHT } else { TEXT_MUTED },
+                false,
+            );
+        }
+        let info = rect(CONTENT_X, 244, CONTENT_RIGHT - CONTENT_X, 86);
+        round_rect_colored(hdc, info, 14, SURFACE_ACTIVE, BORDER, 1);
+        let (_, selected_label) = crate::profiles::PROFILE_KEYS[selected];
+        let selected_key = profile_key_for_index(selected);
+        text_in_rect(
+            hdc,
+            rect(CONTENT_X + 16, 250, 680, 28),
+            &format!(
+                "{} · {}",
+                selected_label,
+                if selected_key
+                    .as_deref()
+                    .is_some_and(|key| crate::profiles::has_profile_file(key))
+                {
+                    "已有独立档案"
+                } else {
+                    "尚未保存"
+                }
+            ),
+            body,
+            TEXT,
+            false,
+        );
+        text_in_rect(
+            hdc,
+            rect(CONTENT_X + 16, 282, 700, 38),
+            "档案仅包含稳定模型/服装哈希，不包含游戏存档、账号或运行地址；导入会先校验，失败不改当前配置。",
+            detail,
+            TEXT_MUTED,
+            false,
+        );
+        for (index, label) in PROFILE_BUTTON_LABELS.iter().enumerate() {
+            let target = profile_button_target(index);
+            paint_button(
+                hdc,
+                profile_button_rect(index),
+                label,
+                small,
+                target.as_ref().map_or(NO_HOVER, |target| target.motion()),
+                target.is_some(),
+                index == 1,
+                false,
+            );
+        }
+        paint_panel_status(
+            hdc,
+            detail,
+            "单击选择档案 · 双击已保存档案可直接应用 · 导出和分享码完全离线",
+        );
+    }
+}
+
 unsafe fn paint_protagonist_page(
     hdc: HDC,
     title_font: HFONT,
@@ -3635,6 +4800,26 @@ unsafe fn paint_protagonist_page(
         }
         paint_button(
             hdc,
+            restore_original_rect(),
+            "完整恢复原版",
+            small_font,
+            action_motion(PanelAction::RestoreOriginal),
+            true,
+            true,
+            false,
+        );
+        paint_button(
+            hdc,
+            diagnostics_rect(),
+            "导出诊断",
+            small_font,
+            action_motion(PanelAction::ExportDiagnostics),
+            true,
+            false,
+            false,
+        );
+        paint_button(
+            hdc,
             model_apply_rect(),
             "应用所选模型",
             small_font,
@@ -3732,19 +4917,36 @@ unsafe fn paint(hwnd: HWND) {
 
         paint_tabs(hdc, body_font, detail_font);
         if panel_tab() != PanelTab::Wardrobe {
-            if panel_tab() == PanelTab::PlayerOutfits {
-                paint_player_outfits(hdc, title_font, small_font, detail_font);
-            } else {
-                paint_protagonist_page(
-                    hdc,
-                    title_font,
-                    body_font,
-                    small_font,
-                    detail_font,
-                    TEXT,
-                    TEXT_MUTED,
-                    SUCCESS,
-                );
+            match panel_tab() {
+                PanelTab::PlayerOutfits => {
+                    paint_player_outfits(hdc, title_font, small_font, detail_font);
+                }
+                PanelTab::Profiles => {
+                    paint_profiles_page(hdc, title_font, body_font, small_font, detail_font);
+                }
+                PanelTab::Mix => {
+                    paint_mix_page(
+                        hdc,
+                        title_font,
+                        body_font,
+                        small_font,
+                        detail_font,
+                        tiny_font,
+                    );
+                }
+                PanelTab::Protagonist => {
+                    paint_protagonist_page(
+                        hdc,
+                        title_font,
+                        body_font,
+                        small_font,
+                        detail_font,
+                        TEXT,
+                        TEXT_MUTED,
+                        SUCCESS,
+                    );
+                }
+                PanelTab::Wardrobe => {}
             }
             DeleteObject(title_font);
             DeleteObject(body_font);
@@ -3786,7 +4988,17 @@ unsafe fn paint(hwnd: HWND) {
                 right: 936,
                 bottom: 48,
             },
-            &format!("Mandy 自带 9  ·  精选 {}", roster::GUEST_OUTFITS.len()),
+            &match active_wardrobe_filter() {
+                WardrobeFilter::All => {
+                    format!("Mandy 自带 9  ·  精选 {}", roster::GUEST_OUTFITS.len())
+                }
+                WardrobeFilter::Favorites => {
+                    format!("收藏 · {} 套", settings::favorite_outfit_slots().len())
+                }
+                WardrobeFilter::Recent => {
+                    format!("最近使用 · {} 套", settings::recent_outfit_slots().len())
+                }
+            },
             detail_font,
             TEXT_MUTED,
             true,
@@ -3851,10 +5063,9 @@ unsafe fn paint(hwnd: HWND) {
         );
 
         let pulse = selection_pulse();
-        let first = page() * PAGE_SLOTS;
-        let end = (first + PAGE_SLOTS).min(PANEL_SLOTS);
-        for slot in first..end {
-            let rect = slot_rect(slot - first);
+        let visible_slots = visible_wardrobe_slots();
+        for (visible, slot) in visible_slots.iter().copied().enumerate() {
+            let rect = slot_rect(visible);
             let (left, top) = (rect.left, rect.top);
             let selected = Some(slot) == selected_slot;
             let owned = slot_resources_loaded(slot);
@@ -3903,6 +5114,11 @@ unsafe fn paint(hwnd: HWND) {
                     || ("未知来源".to_string(), "无效服装".to_string()),
                     |outfit| (outfit.category.to_string(), outfit.label.to_string()),
                 )
+            };
+            let source = if settings::is_favorite_outfit(slot) {
+                format!("★ {source}")
+            } else {
+                source
             };
             let source = shorten(&source, 10);
             let description = if settings::ui_is_english() {
@@ -3955,6 +5171,23 @@ unsafe fn paint(hwnd: HWND) {
             };
             round_rect_colored(hdc, state_rect, 11, state_bg, state_color, 1);
             text_in_rect(hdc, state_rect, state, tiny_font, state_color, true);
+        }
+        if visible_slots.is_empty() {
+            let message = match active_wardrobe_filter() {
+                WardrobeFilter::Favorites => "还没有收藏服装：选中一套后点击左侧“☆ 收藏当前”",
+                WardrobeFilter::Recent => "还没有最近使用记录：应用一套服装后会自动出现在这里",
+                WardrobeFilter::All => "",
+            };
+            if !message.is_empty() {
+                text_in_rect(
+                    hdc,
+                    rect(CONTENT_X, 250, CONTENT_RIGHT - CONTENT_X, 70),
+                    message,
+                    body_font,
+                    TEXT_MUTED,
+                    true,
+                );
+            }
         }
 
         paint_pagination(hdc, PanelTab::Wardrobe, detail_font);
@@ -4106,12 +5339,106 @@ mod tests {
     }
 
     #[test]
+    fn favorites_and_recent_filters_keep_only_valid_cards_in_saved_order() {
+        let favorites = [308, 9, PANEL_SLOTS, 2, 9];
+        let recent = [7, 308, 7, PANEL_SLOTS + 5];
+        assert_eq!(
+            displayed_wardrobe_slots_for(WardrobeFilter::Favorites, &favorites, &recent),
+            vec![308, 9, 2]
+        );
+        assert_eq!(
+            displayed_wardrobe_slots_for(WardrobeFilter::Recent, &favorites, &recent),
+            vec![7, 308]
+        );
+        assert_eq!(
+            displayed_wardrobe_slots_for(WardrobeFilter::All, &favorites, &recent).len(),
+            PANEL_SLOTS
+        );
+    }
+
+    #[test]
+    fn wardrobe_filter_controls_stay_inside_the_sidebar_without_overlap() {
+        let mut rects = Vec::new();
+        for index in 0..3 {
+            rects.push(wardrobe_filter_rect(index));
+        }
+        rects.push(favorite_selected_rect());
+        rects.push(language_button_rect());
+        for (index, left) in rects.iter().enumerate() {
+            assert!(left.left >= 24 && left.right <= 176);
+            for right in rects.iter().skip(index + 1) {
+                assert!(
+                    left.bottom <= right.top || right.bottom <= left.top,
+                    "wardrobe filter controls must be stacked without overlap"
+                );
+            }
+        }
+        assert_eq!(hit_rect(wardrobe_filter_rect(0), 40, 310), true);
+        assert_eq!(wardrobe_filter_at(40, 310), Some(WardrobeFilter::All));
+    }
+
+    #[test]
+    fn player_outfit_config_buttons_occupy_the_unused_button_slots() {
+        let export = wardrobe_button_rect(2);
+        let import = wardrobe_button_rect(3);
+        let close = wardrobe_button_rect(4);
+        assert!(export.right < import.left);
+        assert!(import.right < close.left);
+        assert!(export.left >= CONTENT_X);
+    }
+
+    #[test]
+    fn character_profile_page_cards_and_buttons_are_bounded_and_distinct() {
+        assert_eq!(crate::profiles::PROFILE_KEYS.len(), 5);
+        let mut points = std::collections::HashSet::new();
+        for index in 0..crate::profiles::PROFILE_KEYS.len() {
+            let bounds = profile_card_rect(index);
+            assert!(bounds.left >= CONTENT_X && bounds.right <= CONTENT_RIGHT);
+            assert!(points.insert((bounds.left, bounds.top)));
+        }
+        let mut button_points = std::collections::HashSet::new();
+        for index in 0..PROFILE_BUTTON_LABELS.len() {
+            let bounds = profile_button_rect(index);
+            assert!(bounds.left >= CONTENT_X && bounds.right <= CONTENT_RIGHT);
+            assert!(bounds.bottom < 506);
+            assert!(button_points.insert((bounds.left, bounds.top)));
+        }
+        assert_eq!(
+            profile_button_rect(0).bottom,
+            profile_button_rect(3).top - 12
+        );
+    }
+
+    #[test]
+    fn all_sidebar_tabs_end_before_wardrobe_controls() {
+        assert_eq!(PANEL_TABS.len(), 5);
+        assert!(sidebar_title_rect().bottom <= tab_rect(PANEL_TABS[0].0).top);
+        let last = tab_rect(PANEL_TABS[4].0);
+        assert!(last.bottom <= wardrobe_filter_rect(0).top);
+        assert!(language_button_rect().top >= favorite_selected_rect().bottom);
+    }
+
+    #[test]
     fn english_ui_localizes_controls_and_replaces_unknown_chinese_runs() {
         assert_eq!(localize_english("整套服装"), "Outfits");
+        assert_eq!(localize_english("组件混搭"), "Mix & Match");
+        assert_eq!(localize_english("连体装"), "One-piece");
         assert_eq!(
             localize_english("单击选中 · 双击穿戴 · 滚轮翻页"),
             "Click to select · Double-click to apply · Scroll to browse"
         );
+        for value in [
+            "选择部件，再双击服装只替换该部位；其余穿搭与发型妆容保留。",
+            "当前替换部件：外套 · 当前服装缺此部件，请选择未标记“缺部件”的服装",
+            "套装 12 缺少“袜子”组件，请选择其他服装或部位",
+        ] {
+            assert!(!localize_english(value).chars().any(|ch| {
+                matches!(
+                    ch as u32,
+                    0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+                )
+            }));
+        }
         assert_eq!(localize_english("神秘服饰"), "Details");
         assert!(!localize_english("已选 · 未知服饰").chars().any(|ch| {
             matches!(ch as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
@@ -4139,6 +5466,23 @@ mod tests {
             assert_eq!(action_at(r.right, r.top), None);
             assert_eq!(action_at(r.left, r.bottom), None);
         }
+        let restore = restore_original_rect();
+        let diagnostics = diagnostics_rect();
+        let apply = model_apply_rect();
+        let close = model_close_rect();
+        assert!(hit_rect(restore, restore.left, restore.top));
+        assert!(hit_rect(diagnostics, diagnostics.left, diagnostics.top));
+        assert!(restore.right <= diagnostics.left);
+        assert!(diagnostics.right <= apply.left);
+        assert!(apply.right <= close.left);
+        assert_eq!(
+            PanelAction::from_code(PanelAction::RestoreOriginal.code()),
+            Some(PanelAction::RestoreOriginal)
+        );
+        assert_eq!(
+            PanelAction::from_code(PanelAction::ExportDiagnostics.code()),
+            Some(PanelAction::ExportDiagnostics)
+        );
     }
 
     #[test]
@@ -4257,8 +5601,91 @@ mod tests {
     }
 
     #[test]
-    fn complete_outfit_is_the_only_visible_application_mode() {
+    fn selected_part_is_isolated_to_the_mix_page() {
+        let original_tab = PANEL_TAB.load(Relaxed);
+        let original_part = SELECTED_PART.load(Relaxed);
+        PANEL_TAB.store(PanelTab::Wardrobe as u8, Relaxed);
+        SELECTED_PART.store(ClothingPart::Outer as u8, Relaxed);
         assert_eq!(selected_part(), ClothingPart::Whole);
+        PANEL_TAB.store(PanelTab::Mix as u8, Relaxed);
+        assert_eq!(selected_part(), ClothingPart::Outer);
+        PANEL_TAB.store(original_tab, Relaxed);
+        SELECTED_PART.store(original_part, Relaxed);
+    }
+
+    #[test]
+    fn mix_page_lists_only_curated_guest_outfits_and_keeps_paging_clickable() {
+        let original_tab = PANEL_TAB.load(Relaxed);
+        let original_page = PAGE.load(Relaxed);
+        let original_selected = SELECTED_SLOT.load(Relaxed);
+        PANEL_TAB.store(PanelTab::Mix as u8, Relaxed);
+        PAGE.store(0, Relaxed);
+        assert_eq!(
+            displayed_panel_slots(),
+            (settings::NATIVE_PRESET_SLOTS..PANEL_SLOTS).collect::<Vec<_>>()
+        );
+        assert!(visible_wardrobe_slots()
+            .iter()
+            .all(|&slot| is_guest_slot(slot)));
+        let next = nav_rect(PanelTab::Mix, PageDirection::Next);
+        assert_eq!(
+            page_at(PanelTab::Mix, next.left, next.top),
+            Some(PageDirection::Next)
+        );
+        let first = visible_wardrobe_slots()[0];
+        let bounds = slot_rect(0);
+        assert_eq!(
+            panel_target_at(bounds.left, bounds.top),
+            Some(PanelTarget::Outfit(first))
+        );
+        PANEL_TAB.store(original_tab, Relaxed);
+        PAGE.store(original_page, Relaxed);
+        SELECTED_SLOT.store(original_selected, Relaxed);
+    }
+
+    #[test]
+    fn mix_part_buttons_are_bounded_distinct_and_hit_testable() {
+        let original_tab = PANEL_TAB.load(Relaxed);
+        PANEL_TAB.store(PanelTab::Mix as u8, Relaxed);
+        let mut rects = Vec::new();
+        for (index, part) in MIX_PARTS.into_iter().enumerate() {
+            let bounds = mix_part_rect(index);
+            assert!(bounds.left >= CONTENT_X && bounds.right <= CONTENT_RIGHT);
+            assert!(bounds.bottom < SLOT_Y);
+            assert_eq!(
+                panel_target_at(bounds.left, bounds.top),
+                Some(PanelTarget::Part(part))
+            );
+            for other in &rects {
+                assert!(
+                    bounds.right <= *other || *other <= bounds.left,
+                    "mix part controls must not overlap"
+                );
+            }
+            rects.push(bounds.left);
+        }
+        assert_eq!(mix_part_at(CONTENT_X, MIX_PART_Y + MIX_PART_H), None);
+        PANEL_TAB.store(original_tab, Relaxed);
+    }
+
+    #[test]
+    fn mix_application_rejects_outfits_missing_the_selected_part() {
+        let original_tab = PANEL_TAB.load(Relaxed);
+        let original_part = SELECTED_PART.load(Relaxed);
+        PANEL_TAB.store(PanelTab::Mix as u8, Relaxed);
+        SELECTED_PART.store(ClothingPart::Socks as u8, Relaxed);
+        let with_socks = (settings::NATIVE_PRESET_SLOTS..PANEL_SLOTS)
+            .find(|&slot| crate::wears::guest_outfit_has_part(slot, ClothingPart::Socks));
+        let without_socks = (settings::NATIVE_PRESET_SLOTS..PANEL_SLOTS)
+            .find(|&slot| !crate::wears::guest_outfit_has_part(slot, ClothingPart::Socks));
+        assert_eq!(
+            with_socks.is_some_and(outfit_can_apply),
+            with_socks.is_some()
+        );
+        assert!(without_socks.is_some());
+        assert!(!outfit_can_apply(without_socks.unwrap()));
+        PANEL_TAB.store(original_tab, Relaxed);
+        SELECTED_PART.store(original_part, Relaxed);
     }
 
     #[test]

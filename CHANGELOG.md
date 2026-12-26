@@ -1,5 +1,90 @@
 # Changelog
 
+## 0.1.61 — Component Mix & Match, stability, recovery and character profiles
+
+- Remove the scene-safety gate. Character selection, preset outfits, saved player outfits and
+  profile actions now execute directly instead of being rejected as “安全模式”.
+- Add one-click **Full Restore** for original Lucia. It clears Mod-owned model/composer state and
+  rebuilds native Lucia without deleting saved clothing presets or custom model slots.
+- Add local **Export Diagnostics**. Reports include settings, Mod logs and both Luau workers, but
+  deliberately exclude saves, account identifiers and game archives.
+- Protect the player's genuine game-owned outfit in a separate `lucia_original_outfit` record.
+  If the game serializes a panel/model appearance into a save, the first authoritative load
+  request restores the protected native clothing instead of carrying that panel look forward.
+  Explicit native wardrobe Apply updates the protection record; Mod-generated looks do not.
+- Capture the save's first authoritative kind-3 outfit before the selected complete model has
+  published its `wearing()` state. Previously that false state could skip the raw save outfit,
+  leave `lucia_original_outfit = off`, and rebuild the character with its built-in clothes after
+  restarting the game.
+- Add persisted outfit favorites and a newest-first recent history. The wardrobe sidebar can
+  switch between All, Favorites and Recent with the same single-click selection, double-click
+  apply, wheel paging and resource prefetch behavior as the full catalogue.
+- Add configuration export and latest-backup restore on the My Outfits page. Restore validates the
+  file and requires a second confirmation click within eight seconds; it never touches game saves.
+- Add a **Character Profiles** page with five independent slots: Mandy, original Lucia, Vicki,
+  Bailey and the current custom-model slot. Each profile stores model/body choices, outfit
+  selection, all 18 outfit presets, default outfit, favorites and recent history as stable hashes.
+- Add `.mcsprofile` file export, native Windows file-picker import and offline `MCS1.` clipboard
+  share codes.
+  Codes use bounded binary fields, Base64URL encoding and a FNV-1a integrity checksum; malformed,
+  truncated, wrong-role or out-of-range profiles are rejected before the current settings change.
+- Profile imports and pasted codes require a second confirmation click within 20 seconds. Applying
+  a profile uses the existing appearance pipeline and never includes game saves, account data,
+  runtime pointers or the save-specific native-outfit protection record.
+- Roll the runtime back to the verified `alpha 3.06.86` baseline captured in the 15:09:51
+  pre-update snapshot. The companion `protagonist_voice.luau` and the main Luau worker are
+  restored from that snapshot.
+- Replace the voice worker's destructive action-point reset with a passive observer. Body and
+  outfit swaps keep the game-provided playable identity, so event scripts own their voice,
+  subtitles, lip-sync and option responses without interference from the Mod.
+- Re-publish the playable Lucia/Jason identity to the action-point presentation layer after a
+  complete-body rebuild. Mandy/Vicki/Bailey/custom peds keep the game's character hash, while
+  action-point reactions and dialogue now receive the appearance and character-voice binding
+  expected by event scripts. The Mod still never clears the event's dialogue context.
+- Normalize every game-script request to `_SET_PLAYER_ACTION_POINT_APPEARANCE` and
+  `_SET_PLAYER_ACTION_POINT_CHARACTER_VOICE` for the local player to the current playable
+  Lucia/Jason identity. This covers world random events, side missions and main-story action
+  points through their shared native surface instead of fixing one event script.
+- Keep `ENTITY::GET_ENTITY_MODEL` and `PED::IS_PED_MODEL` untouched for shops, vending machines
+  and ordinary interactions. Hook both `_SET_PLAYER_ACTION_POINT_CONTEXT_NAME` and
+  `_SET_PLAYER_ACTION_POINT_DIALOGUE_CONTEXT`, matching the full or short interactive-event names
+  and their known hashes. Only that scope activates compatibility queries. During the scope,
+  local-player model queries return the current playable character's complete native model key
+  (Lucia or Jason), including the upper 32 bits stored by the game. The alias is disabled when the
+  context ends or a non-PSP context takes over.
+- Record compact diagnostic observations for action-point presentation, context-name,
+  dialogue-context and model-alias calls so the exact event-script entry path can be verified from
+  the Mod log without changing normal interactions.
+- Resolve the first action-point native argument as the `Ped` handle the game actually passes,
+  instead of treating it as player index `0`. This makes PSP context matching, dialogue-context
+  matching and model-query aliasing reach the real local-player calls.
+- Accept interactive action-point context records from the event's NPC Ped handles as well as the
+  local player. The compatibility alias remains restricted to local-player model queries.
+- Keep a submitted native wardrobe/accessory retry alive during a transient unresolved-owner
+  frame instead of silently cancelling it. The worker still validates the exact captured Ped and
+  generation before applying, preventing the “原版衣服换不上、饰品戴不上” failure.
+- Capture SDL controller Apply edges while the local owner is briefly unresolved, and accept the
+  delayed native look record for up to two seconds after the click. This fixes salon hairstyles,
+  delayed wardrobe records and accessory applications without carrying a stale click forward.
+- Route fixed Mandy and Vicki selections through the same live-composed playable-ped startup as
+  saved custom slots instead of borrowing their NPC records. This keeps the local player's
+  playable identity intact for action-point dialogue while preserving native outfit confirmation,
+  accessories and salon hairstyle edits.
+- Add a dedicated **Mix & Match** panel page for the 300 curated outfits. Whole outfit, top,
+  outerwear, bottom, one-piece, shoes and socks can be replaced independently while the current
+  model identity, hairstyle, make-up and all unrelated garments stay unchanged.
+- Read component availability from the decoded catalogue before accepting a click. Cards missing
+  the active part are labelled **Missing part**, double-click cannot apply them, and the Apply
+  button stays disabled instead of entering an invalid composition.
+- Reuse the existing composition cache, generation checks, bounded retries, progress display and
+  outfit saving pipeline for every mixed result. Successive part changes retain the previously
+  selected components, and the final combination can be saved from **My Outfits**.
+- Treat one-piece garments as occupying the upper/lower layout: switching between a dress or
+  jumpsuit and separate tops/bottoms removes only the conflicting garment layers, while retaining
+  independent outerwear, shoes and socks.
+- Keep the Mix & Match page bilingual, mouse-wheel paged, hover-prefetched and isolated from the
+  ordinary complete-outfit page, which continues to apply complete outfits.
+
 ## 0.1.60 — Fast, validated hot clothing switching
 
 - Ignore the native composer's persistent shared outfit base layer (`0x283dec85`) when validating

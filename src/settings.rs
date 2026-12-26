@@ -8,16 +8,37 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One piece of a composed outfit: component hash and wardrobe variant hash.
 pub type ClothingPiece = (u32, u32);
 
 /// A wardrobe outfit stored in the INI as stable component hashes. Runtime appearance
 /// addresses cannot be persisted because the game allocates them anew on every launch.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedOutfit {
     pub filed: u32,
     pub pieces: Vec<ClothingPiece>,
+}
+
+/// Stable, shareable state for one independent character profile. Runtime addresses, UI language,
+/// Jason, account data and the save-specific original-outfit backup are intentionally excluded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharacterProfileSnapshot {
+    pub character_index: usize,
+    pub custom_model: usize,
+    pub look: usize,
+    pub body_theirs: bool,
+    pub preset_kind: u8,
+    pub preset_active: bool,
+    pub wardrobe_slot: usize,
+    pub wardrobe_on: bool,
+    pub lucia_clothes: bool,
+    pub default_outfit: Option<SavedOutfit>,
+    pub native_presets: Vec<Option<SavedOutfit>>,
+    pub user_presets: Vec<Option<SavedOutfit>>,
+    pub favorites: Vec<usize>,
+    pub recents: Vec<usize>,
 }
 
 /// The mod-side wardrobe is one continuous 18-slot list. Slots 1-9 are populated from Mandy's
@@ -28,6 +49,8 @@ pub const NATIVE_PRESET_SLOTS: usize = 9;
 pub const USER_PRESET_START: usize = NATIVE_PRESET_SLOTS;
 pub const USER_PRESET_SLOTS: usize = 9;
 pub const PRESET_SLOTS: usize = NATIVE_PRESET_SLOTS + USER_PRESET_SLOTS;
+const OUTFIT_SLOT_COUNT: usize = NATIVE_PRESET_SLOTS + crate::roster::GUEST_OUTFITS.len();
+const MAX_RECENT_OUTFITS: usize = 24;
 
 pub fn is_player_preset_slot(index: usize) -> bool {
     (USER_PRESET_START..PRESET_SLOTS).contains(&index)
@@ -137,6 +160,16 @@ static USER_PRESETS: Mutex<Vec<Option<SavedOutfit>>> = Mutex::new(Vec::new());
 /// and "切换衣服" survive a restart without writing a process address to disk. This value is never
 /// auto-applied at world start; original game clothes keep priority until an explicit action.
 static DEFAULT_OUTFIT: Mutex<Option<SavedOutfit>> = Mutex::new(None);
+/// The last genuine game-owned outfit the player selected outside the Mod panel. The game can
+/// serialize the appearance currently placed on the ped, so a panel/model look can end up inside
+/// the save. Keep the native outfit in a separate Mod-owned record and restore it once on a new
+/// world before accepting that serialized panel look as the player's clothing.
+static ORIGINAL_OUTFIT: Mutex<Option<SavedOutfit>> = Mutex::new(None);
+/// Persistent UX shortcuts for the complete outfit list. Values are zero-based wardrobe slots;
+/// the INI stores readable one-based numbers. Favorites retain most-recently-marked order and
+/// recents are newest-first, capped to keep both lists useful without unbounded file growth.
+static FAVORITE_OUTFITS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static RECENT_OUTFITS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// One of the player-recorded full-appearance slots. These are applied through the game's
 /// composer on top of the current safe player skeleton instead of hot-swapping model records.
 static CUSTOM_MODEL: AtomicUsize = AtomicUsize::new(0);
@@ -153,6 +186,48 @@ pub fn lucia_clothes() -> bool {
 
 pub fn ui_is_english() -> bool {
     UI_LANGUAGE.load(Relaxed) == 1
+}
+
+pub fn diagnostic_summary() -> String {
+    let lucia = character(0);
+    let jason = character(1);
+    let custom =
+        custom_model().map_or_else(|| "off".to_owned(), |slot| format!("slot {}", slot + 1));
+    let (preset_kind, preset_slot) = preset_state();
+    format!(
+        "version: {}\r\n\
+         mod_enabled: {}\r\n\
+         lucia_character: {} ({})\r\n\
+         lucia_complete_body: {}\r\n\
+         lucia_custom_model: {}\r\n\
+         lucia_look: {}\r\n\
+         lucia_preset_kind: {}\r\n\
+         lucia_preset_slot: {}\r\n\
+         lucia_wardrobe_slot: {}\r\n\
+         lucia_original_outfit_protected: {}\r\n\
+         favorite_outfits: {}\r\n\
+         recent_outfits: {}\r\n\
+         jason_character: {} ({})\r\n\
+         ui_language: {}\r\n\
+         naked_active: {}\r\n",
+        crate::VERSION,
+        !restore(),
+        lucia.id,
+        lucia.name,
+        body_theirs(0),
+        custom,
+        look(0),
+        preset_kind,
+        preset_slot,
+        wardrobe_slot() + 1,
+        original_outfit().is_some(),
+        favorite_outfit_slots().len(),
+        recent_outfit_slots().len(),
+        jason.id,
+        jason.name,
+        if ui_is_english() { "en" } else { "zh" },
+        crate::wears::naked_on(),
+    )
 }
 
 fn parse_ui_language(value: &str) -> Option<u8> {
@@ -303,6 +378,124 @@ pub fn default_outfit() -> Option<SavedOutfit> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+/// The last native game outfit captured before a Mod-owned outfit changed the ped.
+pub fn original_outfit() -> Option<SavedOutfit> {
+    ORIGINAL_OUTFIT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Persist a genuine game-owned outfit. The value is component hashes only, never a runtime
+/// address. Identical writes are ignored so this does not rewrite the INI every frame.
+pub fn remember_original_outfit(outfit: SavedOutfit) -> bool {
+    if outfit.filed == 0 || outfit.pieces.is_empty() {
+        return false;
+    }
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = ORIGINAL_OUTFIT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if previous.as_ref() == Some(&outfit) {
+        return true;
+    }
+    *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(outfit);
+    if save() {
+        true
+    } else {
+        *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = previous;
+        false
+    }
+}
+
+/// Seed the protection record only when no user-confirmed native outfit exists yet. This is used
+/// once after upgrading from a build that did not persist the original outfit.
+pub fn remember_original_outfit_if_absent(outfit: SavedOutfit) -> bool {
+    if outfit.filed == 0 || outfit.pieces.is_empty() || original_outfit().is_some() {
+        return true;
+    }
+    remember_original_outfit(outfit)
+}
+
+pub fn favorite_outfit_slots() -> Vec<usize> {
+    FAVORITE_OUTFITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn recent_outfit_slots() -> Vec<usize> {
+    RECENT_OUTFITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn is_favorite_outfit(index: usize) -> bool {
+    FAVORITE_OUTFITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&index)
+}
+
+/// Toggle a favorite and return its new state. Invalid slots and failed file writes leave the
+/// previous selection untouched.
+pub fn toggle_favorite_outfit(index: usize) -> Option<bool> {
+    if index >= OUTFIT_SLOT_COUNT {
+        return None;
+    }
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = FAVORITE_OUTFITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let now_favorite = {
+        let mut slots = FAVORITE_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(position) = slots.iter().position(|&slot| slot == index) {
+            slots.remove(position);
+            false
+        } else {
+            slots.insert(0, index);
+            true
+        }
+    };
+    if save() {
+        Some(now_favorite)
+    } else {
+        *FAVORITE_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = previous;
+        None
+    }
+}
+
+/// Record the most recently requested outfit. This is local UI history only and never changes the
+/// selected model, clothing, game save or compatibility state.
+pub fn record_recent_outfit(index: usize) -> bool {
+    if index >= OUTFIT_SLOT_COUNT {
+        return false;
+    }
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = RECENT_OUTFITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if previous.first() == Some(&index) {
+        return true;
+    }
+    {
+        let mut slots = RECENT_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
+        slots.retain(|&slot| slot != index);
+        slots.insert(0, index);
+        slots.truncate(MAX_RECENT_OUTFITS);
+    }
+    if save() {
+        true
+    } else {
+        *RECENT_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = previous;
+        false
+    }
 }
 
 /// 0 means a normal fixed protagonist; subsequent values are 1-based custom slots.
@@ -460,6 +653,252 @@ pub fn select_character(lead: usize, id: &str) -> bool {
     }
 }
 
+/// The independent profile slot currently represented by Lucia's lead state.
+pub fn current_profile_key() -> String {
+    let raw_custom = CUSTOM_MODEL.load(Relaxed);
+    if raw_custom != 0 {
+        return format!("custom-{raw_custom}");
+    }
+    match character(0).id {
+        "lucia" => "lucia".to_owned(),
+        "vicki" => "vicki".to_owned(),
+        "bailey" => "bailey".to_owned(),
+        "mandy" => "mandy".to_owned(),
+        _ => format!("custom-{}", raw_custom.max(1)),
+    }
+}
+
+fn valid_saved_outfit(outfit: &SavedOutfit) -> bool {
+    outfit.filed != 0
+        && !outfit.pieces.is_empty()
+        && outfit.pieces.len() <= 128
+        && outfit
+            .pieces
+            .iter()
+            .all(|&(component, wardrobe)| component != 0 && wardrobe != 0)
+}
+
+fn valid_outfit_option(outfit: &Option<SavedOutfit>) -> bool {
+    outfit.as_ref().is_none_or(valid_saved_outfit)
+}
+
+pub fn validate_character_profile(
+    key: &str,
+    snapshot: &CharacterProfileSnapshot,
+) -> Result<(), String> {
+    if snapshot.native_presets.len() != NATIVE_PRESET_SLOTS
+        || snapshot.user_presets.len() != PRESET_SLOTS
+        || snapshot
+            .native_presets
+            .iter()
+            .chain(snapshot.user_presets.iter())
+            .any(|outfit| !valid_outfit_option(outfit))
+    {
+        return Err("档案中的服装哈希库格式无效".to_owned());
+    }
+    if !valid_outfit_option(&snapshot.default_outfit) {
+        return Err("档案中的默认服装格式无效".to_owned());
+    }
+    if snapshot.character_index >= roster(0).len()
+        || snapshot.look >= 128
+        || snapshot.wardrobe_slot >= PRESET_SLOTS
+        || snapshot.preset_kind > PRESET_WARDROBE
+    {
+        return Err("档案中的角色或服装索引超出范围".to_owned());
+    }
+    match key {
+        "custom" => {
+            let slot = snapshot.custom_model;
+            if !(1..=crate::photos::SLOTS.len()).contains(&slot) {
+                return Err("自定义角色档案槽位不在 1–30 范围内".to_owned());
+            }
+            if crate::photos::get(slot - 1).is_none() {
+                return Err(format!("本机尚未保存自定义模型槽 {slot}，无法导入该档案"));
+            }
+        }
+        _ if key.starts_with("custom-") => {
+            let requested = key
+                .strip_prefix("custom-")
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|slot| (1..=crate::photos::SLOTS.len()).contains(slot))
+                .ok_or_else(|| "自定义角色档案槽位编号无效".to_owned())?;
+            if snapshot.custom_model != requested {
+                return Err("自定义角色档案槽位与内容不一致".to_owned());
+            }
+            if crate::photos::get(requested - 1).is_none() {
+                return Err(format!(
+                    "本机尚未保存自定义模型槽 {requested}，无法导入该档案"
+                ));
+            }
+        }
+        "mandy" | "lucia" | "vicki" | "bailey" => {
+            if snapshot.custom_model != 0
+                || named_character_index(0, key) != Some(snapshot.character_index)
+            {
+                return Err("档案角色与槽位不匹配".to_owned());
+            }
+        }
+        _ => return Err("未知角色档案槽位".to_owned()),
+    }
+    if snapshot.preset_active {
+        match snapshot.preset_kind {
+            PRESET_MANDY => {
+                if snapshot.look >= NATIVE_PRESET_SLOTS {
+                    return Err("档案中的原版服装索引超出范围".to_owned());
+                }
+            }
+            PRESET_WARDROBE => {
+                let filled = snapshot
+                    .user_presets
+                    .get(snapshot.wardrobe_slot)
+                    .is_some_and(Option::is_some);
+                if !filled {
+                    return Err("档案选中的玩家套装槽为空".to_owned());
+                }
+            }
+            PRESET_USER => {}
+            _ => return Err("未知服装预设类型".to_owned()),
+        }
+    }
+    let mut unique = Vec::new();
+    for &slot in &snapshot.favorites {
+        if slot >= OUTFIT_SLOT_COUNT || unique.contains(&slot) {
+            return Err("档案收藏列表包含无效或重复项".to_owned());
+        }
+        unique.push(slot);
+    }
+    if snapshot.recents.len() > MAX_RECENT_OUTFITS {
+        return Err("档案最近使用列表过长".to_owned());
+    }
+    let mut unique = Vec::new();
+    for &slot in &snapshot.recents {
+        if slot >= OUTFIT_SLOT_COUNT || unique.contains(&slot) {
+            return Err("档案最近使用列表包含无效或重复项".to_owned());
+        }
+        unique.push(slot);
+    }
+    Ok(())
+}
+
+fn capture_character_profile_unlocked() -> CharacterProfileSnapshot {
+    let native_presets = {
+        let mut slots = NATIVE_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_native_slots(&mut slots);
+        slots.clone()
+    };
+    let user_presets = {
+        let mut slots = USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_slots(&mut slots);
+        slots.clone()
+    };
+    CharacterProfileSnapshot {
+        character_index: CHARACTER[0].load(Relaxed),
+        custom_model: CUSTOM_MODEL.load(Relaxed),
+        look: LOOK[0].load(Relaxed),
+        body_theirs: BODY[0].load(Relaxed),
+        preset_kind: PRESET_KIND.load(Relaxed),
+        preset_active: PRESET_ACTIVE.load(Relaxed),
+        wardrobe_slot: WARDROBE_SLOT.load(Relaxed),
+        wardrobe_on: WARDROBE[0].load(Relaxed) != 0,
+        lucia_clothes: LUCIA_CLOTHES.load(Relaxed),
+        default_outfit: DEFAULT_OUTFIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        native_presets,
+        user_presets,
+        favorites: FAVORITE_OUTFITS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        recents: RECENT_OUTFITS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+    }
+}
+
+pub fn capture_character_profile(key: &str) -> Result<CharacterProfileSnapshot, String> {
+    let current = current_profile_key();
+    if current != key && !(key == "custom" && current.starts_with("custom-")) {
+        return Err("当前模型与所选档案不一致，请先切换到对应角色".to_owned());
+    }
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = capture_character_profile_unlocked();
+    validate_character_profile(key, &snapshot)?;
+    Ok(snapshot)
+}
+
+/// Apply one complete independent character profile. Save-specific original-outfit protection and
+/// the UI language remain global; all appearance and per-character clothing libraries are restored
+/// atomically, and a failed file write rolls the live settings back.
+pub fn apply_character_profile(
+    key: &str,
+    snapshot: &CharacterProfileSnapshot,
+) -> Result<(), String> {
+    validate_character_profile(key, snapshot)?;
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let target_character = if key == "custom" || key.starts_with("custom-") {
+        snapshot.character_index
+    } else {
+        named_character_index(0, key).ok_or_else(|| "未知角色档案槽位".to_owned())?
+    };
+    let previous_character = CHARACTER[0].swap(target_character, Relaxed);
+    let previous_custom = CUSTOM_MODEL.swap(snapshot.custom_model, Relaxed);
+    let previous_look = LOOK[0].swap(snapshot.look, Relaxed);
+    let previous_body = BODY[0].swap(snapshot.body_theirs, Relaxed);
+    let previous_kind = PRESET_KIND.swap(snapshot.preset_kind, Relaxed);
+    let previous_active = PRESET_ACTIVE.swap(
+        snapshot.preset_active && snapshot.preset_kind != PRESET_USER,
+        Relaxed,
+    );
+    let previous_slot = WARDROBE_SLOT.swap(snapshot.wardrobe_slot, Relaxed);
+    let previous_wardrobe = WARDROBE[0].swap(if snapshot.wardrobe_on { 2 } else { 0 }, Relaxed);
+    let previous_clothes = LUCIA_CLOTHES.swap(snapshot.lucia_clothes, Relaxed);
+    let previous_restore = RESTORE.swap(false, Relaxed);
+    let previous_swapped = SWAPPED[0].swap(SWAPPED[0].load(Relaxed) || key != "lucia", Relaxed);
+    let previous_default = std::mem::replace(
+        &mut *DEFAULT_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()),
+        snapshot.default_outfit.clone(),
+    );
+    let previous_native = std::mem::replace(
+        &mut *NATIVE_PRESETS.lock().unwrap_or_else(|e| e.into_inner()),
+        snapshot.native_presets.clone(),
+    );
+    let previous_user = std::mem::replace(
+        &mut *USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner()),
+        snapshot.user_presets.clone(),
+    );
+    let previous_favorites = std::mem::replace(
+        &mut *FAVORITE_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()),
+        snapshot.favorites.clone(),
+    );
+    let previous_recent = std::mem::replace(
+        &mut *RECENT_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()),
+        snapshot.recents.clone(),
+    );
+    if save() {
+        return Ok(());
+    }
+    CHARACTER[0].store(previous_character, Relaxed);
+    CUSTOM_MODEL.store(previous_custom, Relaxed);
+    LOOK[0].store(previous_look, Relaxed);
+    BODY[0].store(previous_body, Relaxed);
+    PRESET_KIND.store(previous_kind, Relaxed);
+    PRESET_ACTIVE.store(previous_active, Relaxed);
+    WARDROBE_SLOT.store(previous_slot, Relaxed);
+    WARDROBE[0].store(previous_wardrobe, Relaxed);
+    LUCIA_CLOTHES.store(previous_clothes, Relaxed);
+    RESTORE.store(previous_restore, Relaxed);
+    SWAPPED[0].store(previous_swapped, Relaxed);
+    *DEFAULT_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = previous_default;
+    *NATIVE_PRESETS.lock().unwrap_or_else(|e| e.into_inner()) = previous_native;
+    *USER_PRESETS.lock().unwrap_or_else(|e| e.into_inner()) = previous_user;
+    *FAVORITE_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = previous_favorites;
+    *RECENT_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = previous_recent;
+    Err("无法写入配置，当前状态已回滚".to_owned())
+}
+
 pub fn look(lead: usize) -> usize {
     if lead == 0 && character_index(lead) >= roster(lead).len() {
         return crate::photos::get(character_index(lead).saturating_sub(roster(lead).len()))
@@ -530,6 +969,10 @@ const HEAD: &str = "\
 ; model. Change it, save the file, then load a save. jason_body stays own in this build.
 ; lucia_default_outfit: legacy default outfit, preserved for compatibility.
 ; It never auto-overrides the save's original clothing at startup or model rebuild.
+; lucia_original_outfit: Mod-owned backup of the player's last genuine game outfit. It is used
+; once after a save load when the game serialized a panel/model outfit into the save.
+; lucia_favorite_outfits: comma-separated one-based outfit cards marked with the star button.
+; lucia_recent_outfits: comma-separated one-based recently requested outfit cards, newest first.
 ; lucia_custom_model: 0 for a fixed model, or 1 through 30 for a live-recorded appearance slot.
 ; lucia_was_swapped, jason_was_swapped: kept by the mod (yes once that lead has played as someone else: only then is their own look given back).
 ";
@@ -543,7 +986,7 @@ pub fn file() -> Option<PathBuf> {
 fn text_now() -> String {
     let head: String = HEAD.lines().map(|l| format!("{l}\r\n")).collect();
     let mut text = format!(
-        "{head}mod = {}\r\nui_language = {}\r\nlucia = {}\r\nlucia_look = {}\r\nlucia_preset = {}\r\nlucia_preset_slot = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_custom_model = {}\r\nlucia_default_outfit = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\n",
+        "{head}mod = {}\r\nui_language = {}\r\nlucia = {}\r\nlucia_look = {}\r\nlucia_preset = {}\r\nlucia_preset_slot = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_custom_model = {}\r\nlucia_default_outfit = {}\r\nlucia_original_outfit = {}\r\nlucia_favorite_outfits = {}\r\nlucia_recent_outfits = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\n",
         if restore() { "off" } else { "on" },
         if ui_is_english() { "en" } else { "zh" },
         character(0).id,
@@ -554,6 +997,9 @@ fn text_now() -> String {
         if lucia_clothes() { "on" } else { "off" },
         CUSTOM_MODEL.load(Relaxed),
         outfit_value(default_outfit().as_ref()),
+        outfit_value(original_outfit().as_ref()),
+        slot_list_value(&favorite_outfit_slots()),
+        slot_list_value(&recent_outfit_slots()),
         character(1).id,
         look(1),
         if wardrobe(1) == Wardrobe::Off { "off" } else { "on" },
@@ -865,6 +1311,42 @@ fn parse_outfit(value: &str) -> Option<SavedOutfit> {
     (!pieces.is_empty()).then_some(SavedOutfit { filed, pieces })
 }
 
+fn slot_list_value(slots: &[usize]) -> String {
+    if slots.is_empty() {
+        return "off".to_owned();
+    }
+    slots
+        .iter()
+        .map(|slot| (slot + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_slot_list(value: &str, max_items: usize) -> Option<Vec<usize>> {
+    let value = value.trim();
+    if matches!(value, "off" | "none" | "0" | "") {
+        return Some(Vec::new());
+    }
+    if value.len() > 2048 {
+        return None;
+    }
+    let mut slots = Vec::new();
+    for token in value.split(',') {
+        let number = token.trim().parse::<usize>().ok()?;
+        let slot = number.checked_sub(1)?;
+        if slot >= OUTFIT_SLOT_COUNT {
+            return None;
+        }
+        if !slots.contains(&slot) {
+            slots.push(slot);
+        }
+        if slots.len() > max_items {
+            return None;
+        }
+    }
+    Some(slots)
+}
+
 /// Reads the file (writing one if there is none). Returns a line for the log when something
 /// changed.
 pub fn reload() -> Option<String> {
@@ -888,6 +1370,9 @@ pub fn reload() -> Option<String> {
     let mut parsed_native_slots = vec![None; NATIVE_PRESET_SLOTS];
     let mut parsed_slots = vec![None; PRESET_SLOTS];
     let mut parsed_default = None;
+    let mut parsed_original = None;
+    let mut parsed_favorites: Option<Vec<usize>> = None;
+    let mut parsed_recent: Option<Vec<usize>> = None;
     let mut custom_selection = None;
     for line in text.lines() {
         let line = line.split(';').next().unwrap_or("").trim();
@@ -962,6 +1447,17 @@ pub fn reload() -> Option<String> {
                 }
             }
             "lucia_default_outfit" => parsed_default = parse_outfit(&v),
+            "lucia_original_outfit" => parsed_original = parse_outfit(&v),
+            "lucia_favorite_outfits" => {
+                if let Some(slots) = parse_slot_list(&v, OUTFIT_SLOT_COUNT) {
+                    parsed_favorites = Some(slots);
+                }
+            }
+            "lucia_recent_outfits" => {
+                if let Some(slots) = parse_slot_list(&v, MAX_RECENT_OUTFITS) {
+                    parsed_recent = Some(slots);
+                }
+            }
             "lucia_custom_model" => {
                 custom_selection = parse_custom_model(&v);
             }
@@ -1038,6 +1534,13 @@ pub fn reload() -> Option<String> {
         *slots = parsed_slots;
     }
     *DEFAULT_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = parsed_default;
+    *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = parsed_original;
+    if let Some(slots) = parsed_favorites {
+        *FAVORITE_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = slots;
+    }
+    if let Some(slots) = parsed_recent {
+        *RECENT_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = slots;
+    }
     if let Some(custom) = custom_selection {
         CUSTOM_MODEL.store(custom, Relaxed);
     }
@@ -1115,16 +1618,141 @@ fn save() -> bool {
     }
 }
 
+fn validate_settings_text(text: &str) -> Result<(), String> {
+    if text.is_empty() || text.len() > 1024 * 1024 {
+        return Err("配置文件为空或过大".to_owned());
+    }
+    let mut saw_mod = false;
+    for line in text.lines() {
+        let line = line.split(';').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "mod" {
+            saw_mod = matches!(
+                value.to_ascii_lowercase().as_str(),
+                "on" | "off" | "1" | "0"
+            );
+        }
+        if key == "lucia_default_outfit" || key == "lucia_original_outfit" {
+            let lower = value.to_ascii_lowercase();
+            if !matches!(lower.as_str(), "off" | "none" | "0" | "")
+                && parse_outfit(&lower).is_none()
+            {
+                return Err(format!("配置中的服装字段无效：{key}"));
+            }
+        }
+        if key == "lucia_favorite_outfits" && parse_slot_list(&value, OUTFIT_SLOT_COUNT).is_none() {
+            return Err("收藏列表格式无效".to_owned());
+        }
+        if key == "lucia_recent_outfits" && parse_slot_list(&value, MAX_RECENT_OUTFITS).is_none() {
+            return Err("最近使用列表格式无效".to_owned());
+        }
+        if key == "lucia_custom_model" && parse_custom_model(&value.to_ascii_lowercase()).is_none()
+        {
+            return Err("自定义模型槽格式无效".to_owned());
+        }
+    }
+    if !saw_mod {
+        return Err("配置中缺少有效的 mod 开关".to_owned());
+    }
+    Ok(())
+}
+
+fn settings_backup_dir() -> Option<PathBuf> {
+    file()?
+        .parent()
+        .map(|parent| parent.join("settings-backups"))
+}
+
+fn latest_settings_backup() -> Option<PathBuf> {
+    let dir = settings_backup_dir()?;
+    let mut files: Vec<(SystemTime, String, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            if !name.starts_with("MandysCharacterStudio-settings-")
+                || path.extension().and_then(|ext| ext.to_str()) != Some("ini")
+            {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, name, path))
+        })
+        .collect();
+    files.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    files.pop().map(|(_, _, path)| path)
+}
+
+/// Write a timestamped copy of the current settings. The copy contains stable component/model
+/// hashes only and never contains a game save or a runtime pointer.
+pub fn export_settings_backup() -> Result<PathBuf, String> {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let settings_path = file().ok_or_else(|| "无法确定 Mod 配置目录".to_owned())?;
+    if !save() {
+        return Err("无法写入当前配置".to_owned());
+    }
+    let dir = settings_backup_dir().ok_or_else(|| "无法确定备份目录".to_owned())?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建备份目录：{error}"))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut backup = dir.join(format!("MandysCharacterStudio-settings-{stamp}.ini"));
+    let mut suffix = 1;
+    while backup.exists() {
+        backup = dir.join(format!(
+            "MandysCharacterStudio-settings-{stamp}-{suffix}.ini"
+        ));
+        suffix += 1;
+    }
+    std::fs::copy(&settings_path, &backup).map_err(|error| format!("无法复制配置备份：{error}"))?;
+    Ok(backup)
+}
+
+pub fn has_settings_backup() -> bool {
+    latest_settings_backup().is_some()
+}
+
+/// Restore the newest validated settings backup. The current settings are never replaced by a
+/// missing, oversized or malformed file, and the active game save is never touched.
+pub fn restore_latest_settings_backup() -> Result<PathBuf, String> {
+    let backup = latest_settings_backup().ok_or_else(|| "尚未导出配置备份".to_owned())?;
+    let text =
+        std::fs::read_to_string(&backup).map_err(|error| format!("无法读取配置备份：{error}"))?;
+    validate_settings_text(&text)?;
+    {
+        let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+        let path = file().ok_or_else(|| "无法确定 Mod 配置目录".to_owned())?;
+        let tmp = path.with_extension("ini.restore");
+        if let Err(error) = std::fs::write(&tmp, &text) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("无法写入恢复配置：{error}"));
+        }
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("无法替换当前配置：{error}"));
+        }
+    }
+    reload();
+    Ok(backup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         apply_custom_model_with_user_preset, consume_first_entry, deactivate_preset_for_world,
-        ensure_slots, named_character_index, outfit_value, parse_outfit, parse_ui_language,
-        preset_state, preset_storage_for_key, roster, select_native_look_once, select_user_preset,
-        select_wardrobe_preset, slot_label, store_native_preset, wardrobe_preset,
-        wardrobe_preset_kind, PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
-        NATIVE_PRESET_SLOTS, PRESET_ACTIVE, PRESET_KIND, PRESET_SLOTS, PRESET_USER,
-        PRESET_WARDROBE, USER_PRESETS, USER_PRESET_START, WARDROBE_SLOT,
+        ensure_slots, named_character_index, outfit_value, parse_outfit, parse_slot_list,
+        parse_ui_language, preset_state, preset_storage_for_key, roster, select_native_look_once,
+        select_user_preset, select_wardrobe_preset, slot_label, slot_list_value,
+        store_native_preset, validate_settings_text, wardrobe_preset, wardrobe_preset_kind,
+        PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK, NATIVE_PRESET_SLOTS,
+        OUTFIT_SLOT_COUNT, PRESET_ACTIVE, PRESET_KIND, PRESET_SLOTS, PRESET_USER, PRESET_WARDROBE,
+        USER_PRESETS, USER_PRESET_START, WARDROBE_SLOT,
     };
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -1252,6 +1880,79 @@ mod tests {
         let text = outfit_value(Some(&outfit));
         assert_eq!(text, "df0a8938|da41b1ae:44e21c90,ab51fb35:44e21c90");
         assert_eq!(parse_outfit(&text), Some(outfit));
+    }
+
+    #[test]
+    fn favorite_and_recent_slot_lists_use_bounded_one_based_values() {
+        assert_eq!(slot_list_value(&[0, 8, 308]), "1,9,309");
+        assert_eq!(slot_list_value(&[]), "off");
+        assert_eq!(
+            parse_slot_list("1, 9, 309", OUTFIT_SLOT_COUNT),
+            Some(vec![0, 8, 308])
+        );
+        assert_eq!(parse_slot_list("off", 24), Some(Vec::new()));
+        assert_eq!(parse_slot_list("0", 24), Some(Vec::new()));
+        assert_eq!(parse_slot_list("310", OUTFIT_SLOT_COUNT), None);
+        assert_eq!(parse_slot_list("1,invalid", 24), None);
+        assert_eq!(parse_slot_list("1,2,1", 2), Some(vec![0, 1]));
+        assert_eq!(parse_slot_list("1,2,3", 2), None);
+    }
+
+    #[test]
+    fn settings_backup_validation_accepts_off_and_rejects_malformed_values() {
+        assert!(validate_settings_text("mod = on\nlucia_default_outfit = off\n").is_ok());
+        assert!(validate_settings_text("mod = on\nlucia_favorite_outfits = 1,9,309\n").is_ok());
+        assert!(validate_settings_text("lucia_default_outfit = off\n").is_err());
+        assert!(validate_settings_text("mod = maybe\n").is_err());
+        assert!(validate_settings_text("mod = on\nlucia_favorite_outfits = 9999\n").is_err());
+        assert!(validate_settings_text("mod = on\nlucia_default_outfit = invalid\n").is_err());
+    }
+
+    fn valid_character_profile(key: &str) -> super::CharacterProfileSnapshot {
+        let character_index = roster(0)
+            .iter()
+            .position(|character| character.id == key)
+            .unwrap();
+        let outfit = SavedOutfit {
+            filed: 0x1234_5678,
+            pieces: vec![(0x00f9_06ae, 0x44e2_1c90)],
+        };
+        let mut native = vec![None; NATIVE_PRESET_SLOTS];
+        native[0] = Some(outfit.clone());
+        let mut user = vec![None; PRESET_SLOTS];
+        user[USER_PRESET_START] = Some(outfit.clone());
+        super::CharacterProfileSnapshot {
+            character_index,
+            custom_model: 0,
+            look: 0,
+            body_theirs: true,
+            preset_kind: super::PRESET_MANDY,
+            preset_active: true,
+            wardrobe_slot: USER_PRESET_START,
+            wardrobe_on: true,
+            lucia_clothes: true,
+            default_outfit: Some(outfit),
+            native_presets: native,
+            user_presets: user,
+            favorites: vec![0, 8],
+            recents: vec![8, 0],
+        }
+    }
+
+    #[test]
+    fn character_profiles_validate_role_bindings_and_stable_indices() {
+        let mandy = valid_character_profile("mandy");
+        assert!(super::validate_character_profile("mandy", &mandy).is_ok());
+        assert!(super::validate_character_profile("vicki", &mandy).is_err());
+
+        let mut duplicate_favorite = mandy.clone();
+        duplicate_favorite.favorites = vec![2, 2];
+        assert!(super::validate_character_profile("mandy", &duplicate_favorite).is_err());
+
+        let mut empty_active_slot = mandy;
+        empty_active_slot.preset_kind = super::PRESET_WARDROBE;
+        empty_active_slot.wardrobe_slot = USER_PRESET_START + 1;
+        assert!(super::validate_character_profile("mandy", &empty_active_slot).is_err());
     }
 
     #[test]

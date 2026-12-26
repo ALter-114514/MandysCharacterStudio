@@ -18,12 +18,14 @@ mod catalog;
 mod clothing;
 #[allow(dead_code)]
 mod datapatch;
+mod diagnostics;
 mod exports;
 mod hook;
 mod mem;
 mod native_loader;
 mod overlay;
 mod photos;
+mod profiles;
 mod roster;
 mod settings;
 mod wears;

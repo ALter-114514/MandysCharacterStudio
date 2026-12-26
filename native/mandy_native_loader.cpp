@@ -594,7 +594,11 @@ __declspec(dllexport) void ml_native_retry_cancel(
     if (cancel_all ||
         (g_job.model_generation == model_generation &&
          g_job.outfit_generation == outfit_generation)) {
+        const u32 cancelled_kind = g_job.kind;
         g_job.active = false;
+        log_line(
+            "[native-loader] cancelled persistent apply kind=%u before acceptance",
+            cancelled_kind);
     }
 }
 

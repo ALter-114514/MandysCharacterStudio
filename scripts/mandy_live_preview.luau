@@ -11,7 +11,7 @@ local bridge = MenuBridge.new()
 local page = bridge:add_menu(
     MENU_ID,
     "Mandy 即时人物预览",
-    "由 Mandy Love 的 = 人物面板自动使用；这里不需要手动操作。"
+    "由 Mandy 面板自动使用"
 )
 page:add_action(
     "status",

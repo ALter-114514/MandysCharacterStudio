@@ -4,7 +4,8 @@ param(
 
     [string]$DllPath = "",
     [string]$PdbPath = "",
-    [string]$ScriptPath = ""
+    [string]$ScriptPath = "",
+    [string]$VoiceScriptPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -94,11 +95,18 @@ $script = Find-FirstFile @(
     (Join-Path $repoRoot "scripts\mandy_live_preview.luau")
 ) "mandy_live_preview.luau"
 
+$voiceScript = Find-FirstFile @(
+    $VoiceScriptPath,
+    (Join-Path $PSScriptRoot "protagonist_voice.luau"),
+    (Join-Path $repoRoot "scripts\protagonist_voice.luau")
+) "protagonist_voice.luau"
+
 $modsDir = Join-Path $vodkaRoot "mods"
 $scriptsDir = Join-Path $vodkaRoot "scripts"
 $targetDll = Join-Path $modsDir "mandy-love.dll"
 $targetPdb = Join-Path $modsDir "mandy-love.pdb"
 $targetScript = Join-Path $scriptsDir "mandy_live_preview.luau"
+$targetVoiceScript = Join-Path $scriptsDir "protagonist_voice.luau"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $backupRoot = Join-Path $vodkaRoot "mod-backups\MandysCharacterStudio-before-$timestamp"
 
@@ -106,6 +114,7 @@ $backupTargets = @(
     @{ Source = $targetDll; Relative = "mods\mandy-love.dll" },
     @{ Source = $targetPdb; Relative = "mods\mandy-love.pdb" },
     @{ Source = $targetScript; Relative = "scripts\mandy_live_preview.luau" },
+    @{ Source = $targetVoiceScript; Relative = "scripts\protagonist_voice.luau" },
     @{ Source = (Join-Path $modsDir "protagonist-swap.ini"); Relative = "mods\protagonist-swap.ini" },
     @{ Source = (Join-Path $modsDir "mandy-npcs.ini"); Relative = "mods\mandy-npcs.ini" },
     @{ Source = (Join-Path $modsDir "mandy-model-cache.ini"); Relative = "mods\mandy-model-cache.ini" },
@@ -127,16 +136,28 @@ if ($pdb) {
     Copy-Item -LiteralPath $pdb -Destination $targetPdb -Force
 }
 Copy-Item -LiteralPath $script -Destination $targetScript -Force
+if ($voiceScript) {
+    Copy-Item -LiteralPath $voiceScript -Destination $targetVoiceScript -Force
+}
 
 $sourceHash = Get-Sha256 $dll
 $targetHash = Get-Sha256 $targetDll
 if ($sourceHash -ne $targetHash) {
     throw "Installed DLL hash verification failed."
 }
+if ((Get-Sha256 $script) -ne (Get-Sha256 $targetScript)) {
+    throw "Installed mandy_live_preview.luau hash verification failed."
+}
+if ($voiceScript -and ((Get-Sha256 $voiceScript) -ne (Get-Sha256 $targetVoiceScript))) {
+    throw "Installed protagonist_voice.luau hash verification failed."
+}
 
 Write-Host "Mandy's Character Studio installed successfully."
 Write-Host "  DLL:        $targetDll"
 Write-Host "  Luau:       $targetScript"
+if ($voiceScript) {
+    Write-Host "  Voice:      $targetVoiceScript"
+}
 Write-Host "  SHA-256:    $targetHash"
 if (Test-Path -LiteralPath $backupRoot) {
     Write-Host "  Backup:     $backupRoot"
