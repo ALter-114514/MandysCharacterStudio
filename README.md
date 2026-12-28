@@ -4,7 +4,7 @@
 
 **GTA VI Xbox 1.0.2.1 · VODKA / VISE · Character model, wardrobe and saved-NPC appearance manager by Alter**
 
-[**Download v0.1.61**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.61/MandysCharacterStudio-v0.1.61.zip) · [Release notes](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.61) · [中文快速开始](#中文) · [Issues](https://github.com/ALter-114514/MandysCharacterStudio/issues)
+[**Download v0.1.63**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.63/MandysCharacterStudio-v0.1.63.zip) · [Release notes](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.63) · [中文快速开始](#中文) · [Issues](https://github.com/ALter-114514/MandysCharacterStudio/issues)
 
 <a href="assets/media/cover.jpg">
   <img src="assets/media/cover.jpg" alt="Mandy's Character Studio cover" width="100%">
@@ -31,20 +31,20 @@
 **English**
 
 1. Close the game and VODKA completely.
-2. Download and extract `MandysCharacterStudio-v0.1.61.zip`.
+2. Download and extract `MandysCharacterStudio-v0.1.63.zip`.
 3. Run `install\Install-Mandy.bat` and select the folder containing `vodka.exe`.
 4. Start VODKA and launch the game normally. Press `=` to open the panel.
 
 **简体中文**
 
 1. 完全关闭游戏和 VODKA。
-2. 下载并解压 `MandysCharacterStudio-v0.1.61.zip`。
+2. 下载并解压 `MandysCharacterStudio-v0.1.63.zip`。
 3. 双击 `install\Install-Mandy.bat`，选择包含 `vodka.exe` 的 VODKA 目录。
 4. 正常启动 VODKA 和游戏，按 `=` 打开面板。
 
 > **Compatibility / 兼容性：** GTA VI Xbox build **1.0.2.1**, VODKA with VISE Luau and native-menu bridge. Back up your saves and VODKA configuration before updating.
 
-> **SHA-256:** Published with the [v0.1.61 release](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.61).
+> **SHA-256:** Published with the [v0.1.63 release](https://github.com/ALter-114514/MandysCharacterStudio/releases/tag/v0.1.63).
 
 ### Why use it / 主要功能
 
@@ -68,8 +68,8 @@
 | **Game build** | GTA VI Xbox build **1.0.2.1** only |
 | **Runtime** | VODKA with VISE Luau and native-menu bridge |
 | **Panel** | Press `=`; English / Simplified Chinese |
-| **Current version** | v0.1.61 |
-| **Published release** | v0.1.61 |
+| **Current version** | v0.1.63 |
+| **Published release** | v0.1.63 |
 
 ### Features
 
@@ -87,7 +87,15 @@
 - **Panel input isolation:** the mod blocks game input while the panel is open; behavior depends on the host runtime and should be reported if it fails.
 - **No backpack/carried-item logic:** Mandy's Character Studio does not track, preserve, re-attach, or compose game-owned backpack, strap, parachute, or mission-prop layers; those remain entirely under the original game logic.
 
-### What's new in v0.1.61
+### What's new in v0.1.63
+
+- **Independent original-look memory:** Mandy, original Lucia, Vicki, Bailey, and all 30 custom slots now save separate original-game clothing, hairstyles, make-up, nails, tattoos, and removable accessories.
+- **Save before switching, restore after switching:** a model switch first records the current look under the model being left, then restores only the target model's own remembered original look. A model used for the first time starts with its native outfit instead of inheriting another model's appearance.
+- **Complete player-look recovery:** the protected player look now includes clothing plus portable appearance layers. On load, the mod recovers the player's remaining layers from the serialized save look while removing the selected model's native garments.
+- **Unclassified garment preservation:** original garments that are missing from the static clothing tables are retained and rebuilt through the full composer instead of being discarded.
+- **Custom-slot cleanup:** overwriting or deleting a custom character slot also removes any original-look memory left by the previous occupant.
+
+### v0.1.61 highlights
 
 - **Component Mix & Match:** the new **Mix & Match** page isolates one garment slot at a time, reuses the validated fast-loading composition pipeline, and lets the finished combination be saved from **My Outfits**.
 - **Availability-safe previews:** each curated card reports whether it contains the active part; missing parts cannot be applied by double-click or by the Apply button.
@@ -131,7 +139,7 @@ No game files are included. You must own and install a legitimate copy of the ga
 
 ### Install from a GitHub release
 
-Download [**MandysCharacterStudio-v0.1.61.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.61/MandysCharacterStudio-v0.1.61.zip). It contains the tested DLL, debug symbols, both required Luau companion scripts, bilingual documentation, installer, and release media. To build from source instead, follow the steps below.
+Download [**MandysCharacterStudio-v0.1.63.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.63/MandysCharacterStudio-v0.1.63.zip). It contains the tested DLL, debug symbols, both required Luau companion scripts, bilingual documentation, installer, and release media. To build from source instead, follow the steps below.
 
 After extracting the package, close the game and VODKA, then double-click `install\Install-Mandy.bat`. Choose the VODKA folder—the one containing `vodka.exe`—in the folder picker. No command-line path needs to be copied or edited.
 
@@ -306,7 +314,7 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ## 中文
 
-**当前版本：v0.1.61 · 公开发布版：v0.1.61**
+**当前版本：v0.1.63 · 公开发布版：v0.1.63**
 
 Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
 
@@ -314,7 +322,7 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 
 **作者与维护者：** [Alter（@ALter-114514）](https://github.com/ALter-114514) · **项目来源：** 基于 Sweet-Victory 的 [Protagonist Swap Mod](https://github.com/Sweet-Victory/protagonist-swap-mod) 修改
 
-> **发布版：** **v0.1.61** 发布包包含已测试 DLL、调试符号、两个必需的 Luau 配套脚本、双语文档、Windows 安装器和发布素材。
+> **发布版：** **v0.1.63** 发布包包含已测试 DLL、调试符号、两个必需的 Luau 配套脚本、双语文档、Windows 安装器和发布素材。
 
 > **语言：** 文档与游戏内面板均支持英文和简体中文。点击面板左侧的语言按钮即可切换，选择会保存。
 
@@ -325,8 +333,8 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 | **游戏版本** | 仅 GTA VI Xbox 版 **1.0.2.1** |
 | **运行时** | VODKA + VISE Luau 与原生菜单桥接 |
 | **面板** | 按 `=` 打开；支持英文 / 简体中文 |
-| **当前版本** | v0.1.61 |
-| **公开发布版** | v0.1.61 |
+| **当前版本** | v0.1.63 |
+| **公开发布版** | v0.1.63 |
 
 ### 功能
 
@@ -343,6 +351,14 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 - **面板按键：** 按 `=` 打开或关闭面板。VODKA 的 `F9` 帧率显示和 `F10` 设置菜单不受影响。
 - **面板输入隔离：** 面板打开时 Mod 会阻止游戏输入；效果取决于运行时，如失效请反馈。
 - **不处理背包/携带物：** Mandy's Character Studio 不跟踪、不保存、不重新附加也不合成游戏自带的背包、背带、降落伞或任务道具外观层，这些内容完全交回游戏原逻辑处理。
+
+### v0.1.63 更新内容
+
+- **每个角色独立保存原版外观：** Mandy、原版露西亚、Vicki、Bailey 和 30 个自定义槽现在分别保存各自的原版衣服、发型、妆容、指甲、纹身和可拆卸饰品。
+- **切换前保存，切换后恢复：** 切换模型时先保存离开角色的当前外观，再只恢复目标角色自己的原版外观记忆。首次使用的模型会从自身原版服装开始，不再继承上一个模型的外观。
+- **完整恢复玩家外观：** 保护记录现在同时包含原版衣服与可移植外观层。读档时会从游戏序列化外观中恢复玩家保留的层，并剔除当前模型自带的服装。
+- **保留未分类原版服装：** 静态服装表未收录的原版衣服也会保留，并通过完整合成流程重新应用，不再被丢弃。
+- **自定义槽清理：** 覆盖或删除自定义角色槽时，会同时清除上一个角色在该槽留下的原版外观记录。
 
 ### v0.1.61 更新内容
 
@@ -388,7 +404,7 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 
 ### 使用 GitHub Release 安装
 
-请下载 [**MandysCharacterStudio-v0.1.61.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.61/MandysCharacterStudio-v0.1.61.zip)。压缩包包含已测试 DLL、调试符号、两个必需的 Luau 配套脚本、双语文档、安装器和发布素材。也可以按下文自行从源码构建。
+请下载 [**MandysCharacterStudio-v0.1.63.zip**](https://github.com/ALter-114514/MandysCharacterStudio/releases/download/v0.1.63/MandysCharacterStudio-v0.1.63.zip)。压缩包包含已测试 DLL、调试符号、两个必需的 Luau 配套脚本、双语文档、安装器和发布素材。也可以按下文自行从源码构建。
 
 解压安装包后，先完全关闭游戏与 VODKA，再双击 `install\Install-Mandy.bat`。在弹出的目录选择器中选取包含 `vodka.exe` 的 VODKA 文件夹；不必复制或手动输入路径。
 

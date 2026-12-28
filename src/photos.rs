@@ -314,6 +314,9 @@ fn save(i: usize, row: Look) -> Result<(), &'static str> {
         cache[i] = None;
         let _ = write_sources(&cache);
     }
+    // A newly saved character must not inherit the original-game outfit remembered for the model
+    // that previously occupied this custom slot.
+    let _ = settings::forget_original_outfit_for(SLOTS[i].0);
     Ok(())
 }
 
@@ -355,6 +358,7 @@ pub fn remove(i: usize) -> Result<Option<(u64, bool)>, &'static str> {
         let key = released.expect("release decision requires a saved model key");
         wears::release_model(key);
     }
+    let _ = settings::forget_original_outfit_for(SLOTS[i].0);
     Ok(released.map(|key| (key, should_release)))
 }
 

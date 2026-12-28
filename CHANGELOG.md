@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.63 — Independent original-game look memory per character
+
+- Migrate the single `lucia_original_outfit` record into independent entries for Lucia, Mandy,
+  Vicki, Bailey and all thirty custom model slots.
+- Persist each model's own original-game clothes, hair, make-up, nails, tattoos and removable
+  accessories in `lucia_original_outfit_<model>` fields.
+- Before switching models, save the current look under the model being left; after switching,
+  restore only the target model's own remembered original look.
+- A first-time model with no saved record starts from its native outfit instead of inheriting the
+  previous model's clothes.
+- Rebuild remembered original looks through the full composer so unclassified native garments are
+  preserved, and clear a custom slot's old original look when that slot is overwritten or deleted.
+
+## 0.1.62 — Preserve the complete saved player look
+
+- Upgrade `lucia_original_outfit` from garment-only data to the player's clothing plus portable
+  appearance layers, including hair, make-up, nails, tattoos and removable accessories.
+- After the selected model becomes readable at startup, inspect the first serialized kind-3 save
+  look, subtract that model's own appearance and native garments, and merge only the player's
+  remaining layers into the protected look.
+- Keep a valid legacy clothing record when recovery produces no new garments, while allowing
+  player make-up and accessories from the current save to fill the missing appearance categories.
+- Accept partial serialized save looks (for example the observed 28-piece Mandy save record)
+  using the resident source model as the identity baseline, and retain unclassified native
+  wardrobe garments that are absent from the static Z-ROX clothing tables.
+- Re-apply the recovered full look before model-default clothing can replace it, and preserve the
+  recovered appearance when later confirmed native wardrobe actions update only garments.
+
 ## 0.1.61 — Component Mix & Match, stability, recovery and character profiles
 
 - Remove the scene-safety gate. Character selection, preset outfits, saved player outfits and

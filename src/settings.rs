@@ -160,11 +160,16 @@ static USER_PRESETS: Mutex<Vec<Option<SavedOutfit>>> = Mutex::new(Vec::new());
 /// and "切换衣服" survive a restart without writing a process address to disk. This value is never
 /// auto-applied at world start; original game clothes keep priority until an explicit action.
 static DEFAULT_OUTFIT: Mutex<Option<SavedOutfit>> = Mutex::new(None);
-/// The last genuine game-owned outfit the player selected outside the Mod panel. The game can
-/// serialize the appearance currently placed on the ped, so a panel/model look can end up inside
-/// the save. Keep the native outfit in a separate Mod-owned record and restore it once on a new
-/// world before accepting that serialized panel look as the player's clothing.
+/// Pre-v0.1.63 single-model original-outfit record, kept only to migrate an existing installation.
+/// New writes go to `ORIGINAL_OUTFITS`, one entry per selectable complete model or custom slot.
 static ORIGINAL_OUTFIT: Mutex<Option<SavedOutfit>> = Mutex::new(None);
+/// Independent original-game outfit and portable appearance memory for every selectable character:
+/// four fixed models followed by the thirty custom model slots.
+static ORIGINAL_OUTFITS: Mutex<Vec<Option<SavedOutfit>>> = Mutex::new(Vec::new());
+const ORIGINAL_OUTFIT_FIXED_MODELS: [&str; 4] = ["lucia", "mandy", "vicki", "bailey"];
+const ORIGINAL_OUTFIT_CUSTOM_SLOTS: usize = 30;
+const ORIGINAL_OUTFIT_SLOT_COUNT: usize =
+    ORIGINAL_OUTFIT_FIXED_MODELS.len() + ORIGINAL_OUTFIT_CUSTOM_SLOTS;
 /// Persistent UX shortcuts for the complete outfit list. Values are zero-based wardrobe slots;
 /// the INI stores readable one-based numbers. Favorites retain most-recently-marked order and
 /// recents are newest-first, capped to keep both lists useful without unbounded file growth.
@@ -380,44 +385,128 @@ pub fn default_outfit() -> Option<SavedOutfit> {
         .clone()
 }
 
-/// The last native game outfit captured before a Mod-owned outfit changed the ped.
-pub fn original_outfit() -> Option<SavedOutfit> {
+fn original_outfit_slot_for_model(model_id: &str) -> Option<usize> {
+    if let Some(index) = ORIGINAL_OUTFIT_FIXED_MODELS
+        .iter()
+        .position(|id| model_id.eq_ignore_ascii_case(id))
+    {
+        return Some(index);
+    }
+    let number = model_id
+        .strip_prefix("custom")
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|slot| (1..=ORIGINAL_OUTFIT_CUSTOM_SLOTS).contains(slot))?;
+    Some(ORIGINAL_OUTFIT_FIXED_MODELS.len() + number - 1)
+}
+
+fn original_outfit_key(slot: usize) -> Option<String> {
+    if let Some(model_id) = ORIGINAL_OUTFIT_FIXED_MODELS.get(slot) {
+        return Some(format!("lucia_original_outfit_{model_id}"));
+    }
+    let custom = slot.checked_sub(ORIGINAL_OUTFIT_FIXED_MODELS.len())?;
+    (custom < ORIGINAL_OUTFIT_CUSTOM_SLOTS)
+        .then(|| format!("lucia_original_outfit_custom_{:02}", custom + 1))
+}
+
+fn original_outfit_slot_for_key(key: &str) -> Option<usize> {
+    let suffix = key.strip_prefix("lucia_original_outfit_")?;
+    if let Some(index) = ORIGINAL_OUTFIT_FIXED_MODELS
+        .iter()
+        .position(|id| suffix.eq_ignore_ascii_case(id))
+    {
+        return Some(index);
+    }
+    let number = suffix
+        .strip_prefix("custom_")
+        .or_else(|| suffix.strip_prefix("custom"))
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|slot| (1..=ORIGINAL_OUTFIT_CUSTOM_SLOTS).contains(slot))?;
+    Some(ORIGINAL_OUTFIT_FIXED_MODELS.len() + number - 1)
+}
+
+fn selected_original_model_id() -> String {
+    if let Some(slot) = custom_model() {
+        format!("custom{:02}", slot + 1)
+    } else {
+        character(0).id.to_owned()
+    }
+}
+
+fn legacy_original_outfit() -> Option<SavedOutfit> {
     ORIGINAL_OUTFIT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
 }
 
-/// Persist a genuine game-owned outfit. The value is component hashes only, never a runtime
-/// address. Identical writes are ignored so this does not rewrite the INI every frame.
-pub fn remember_original_outfit(outfit: SavedOutfit) -> bool {
+/// The selected model's last genuine game-owned outfit and portable appearance.
+pub fn original_outfit() -> Option<SavedOutfit> {
+    original_outfit_for(&selected_original_model_id())
+}
+
+/// Read one model's independent original-game outfit memory.
+pub fn original_outfit_for(model_id: &str) -> Option<SavedOutfit> {
+    let slot = original_outfit_slot_for_model(model_id)?;
+    ORIGINAL_OUTFITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(slot)
+        .and_then(Clone::clone)
+}
+
+/// Persist one model's genuine player-owned outfit and portable appearance. The value is component
+/// hashes only, never a runtime address. Other models' records are never modified.
+pub fn remember_original_outfit_for(model_id: &str, outfit: SavedOutfit) -> bool {
+    let Some(slot) = original_outfit_slot_for_model(model_id) else {
+        return false;
+    };
     if outfit.filed == 0 || outfit.pieces.is_empty() {
         return false;
     }
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let previous = ORIGINAL_OUTFIT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if previous.as_ref() == Some(&outfit) {
-        return true;
-    }
-    *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(outfit);
+    let previous = {
+        let mut slots = ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
+        slots.resize(ORIGINAL_OUTFIT_SLOT_COUNT, None);
+        if slots[slot].as_ref() == Some(&outfit) {
+            return true;
+        }
+        slots[slot].replace(outfit)
+    };
     if save() {
         true
     } else {
-        *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = previous;
+        ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner())[slot] = previous;
         false
     }
 }
 
-/// Seed the protection record only when no user-confirmed native outfit exists yet. This is used
-/// once after upgrading from a build that did not persist the original outfit.
-pub fn remember_original_outfit_if_absent(outfit: SavedOutfit) -> bool {
-    if outfit.filed == 0 || outfit.pieces.is_empty() || original_outfit().is_some() {
+/// Seed one model's protection record only when that exact model has no confirmed native outfit.
+pub fn remember_original_outfit_if_absent_for(model_id: &str, outfit: SavedOutfit) -> bool {
+    if outfit.filed == 0 || outfit.pieces.is_empty() || original_outfit_for(model_id).is_some() {
         return true;
     }
-    remember_original_outfit(outfit)
+    remember_original_outfit_for(model_id, outfit)
+}
+
+/// Remove a replaced/deleted custom slot's saved character-specific original outfit.
+pub fn forget_original_outfit_for(model_id: &str) -> bool {
+    let Some(slot) = original_outfit_slot_for_model(model_id) else {
+        return false;
+    };
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slots = ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
+    slots.resize(ORIGINAL_OUTFIT_SLOT_COUNT, None);
+    if slots[slot].is_none() {
+        return true;
+    }
+    let previous = slots[slot].take();
+    drop(slots);
+    if save() {
+        true
+    } else {
+        ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner())[slot] = previous;
+        false
+    }
 }
 
 pub fn favorite_outfit_slots() -> Vec<usize> {
@@ -969,8 +1058,10 @@ const HEAD: &str = "\
 ; model. Change it, save the file, then load a save. jason_body stays own in this build.
 ; lucia_default_outfit: legacy default outfit, preserved for compatibility.
 ; It never auto-overrides the save's original clothing at startup or model rebuild.
-; lucia_original_outfit: Mod-owned backup of the player's last genuine game outfit. It is used
-; once after a save load when the game serialized a panel/model outfit into the save.
+; lucia_original_outfit: legacy single-model backup used only for migration.
+; lucia_original_outfit_lucia / _mandy / _vicki / _bailey and
+; lucia_original_outfit_custom_01 ... _30: independent original-game clothes and portable
+; appearance (hair, make-up, nails, tattoos, removable accessories) for each complete model.
 ; lucia_favorite_outfits: comma-separated one-based outfit cards marked with the star button.
 ; lucia_recent_outfits: comma-separated one-based recently requested outfit cards, newest first.
 ; lucia_custom_model: 0 for a fixed model, or 1 through 30 for a live-recorded appearance slot.
@@ -997,7 +1088,7 @@ fn text_now() -> String {
         if lucia_clothes() { "on" } else { "off" },
         CUSTOM_MODEL.load(Relaxed),
         outfit_value(default_outfit().as_ref()),
-        outfit_value(original_outfit().as_ref()),
+        outfit_value(legacy_original_outfit().as_ref()),
         slot_list_value(&favorite_outfit_slots()),
         slot_list_value(&recent_outfit_slots()),
         character(1).id,
@@ -1009,6 +1100,15 @@ fn text_now() -> String {
         body_text(0),
         body_text(1),
     );
+    let originals = ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
+    for slot in 0..ORIGINAL_OUTFIT_SLOT_COUNT {
+        let Some(outfit) = originals.get(slot).and_then(Option::as_ref) else {
+            continue;
+        };
+        if let Some(key) = original_outfit_key(slot) {
+            text.push_str(&format!("{key} = {}\r\n", outfit_value(Some(outfit))));
+        }
+    }
     let native = NATIVE_PRESETS.lock().unwrap_or_else(|e| e.into_inner());
     for i in 0..NATIVE_PRESET_SLOTS {
         text.push_str(&format!(
@@ -1371,6 +1471,7 @@ pub fn reload() -> Option<String> {
     let mut parsed_slots = vec![None; PRESET_SLOTS];
     let mut parsed_default = None;
     let mut parsed_original = None;
+    let mut parsed_original_slots = vec![None; ORIGINAL_OUTFIT_SLOT_COUNT];
     let mut parsed_favorites: Option<Vec<usize>> = None;
     let mut parsed_recent: Option<Vec<usize>> = None;
     let mut custom_selection = None;
@@ -1499,15 +1600,21 @@ pub fn reload() -> Option<String> {
                     CHARACTER[1].store(i, Relaxed);
                 }
             }
-            _ => match preset_storage_for_key(&k) {
-                Some(PresetStorage::Native(slot)) => {
-                    parsed_native_slots[slot] = parse_outfit(&v);
+            _ => {
+                if let Some(slot) = original_outfit_slot_for_key(&k) {
+                    parsed_original_slots[slot] = parse_outfit(&v);
+                } else {
+                    match preset_storage_for_key(&k) {
+                        Some(PresetStorage::Native(slot)) => {
+                            parsed_native_slots[slot] = parse_outfit(&v);
+                        }
+                        Some(PresetStorage::User(slot)) => {
+                            parsed_slots[slot] = parse_outfit(&v);
+                        }
+                        None => {}
+                    }
                 }
-                Some(PresetStorage::User(slot)) => {
-                    parsed_slots[slot] = parse_outfit(&v);
-                }
-                None => {}
-            },
+            }
         }
     }
     if let Some(slot) = wardrobe_slot_selection {
@@ -1534,7 +1641,6 @@ pub fn reload() -> Option<String> {
         *slots = parsed_slots;
     }
     *DEFAULT_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = parsed_default;
-    *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = parsed_original;
     if let Some(slots) = parsed_favorites {
         *FAVORITE_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = slots;
     }
@@ -1544,6 +1650,21 @@ pub fn reload() -> Option<String> {
     if let Some(custom) = custom_selection {
         CUSTOM_MODEL.store(custom, Relaxed);
     }
+    let legacy_original = parsed_original;
+    let migrated_legacy_original =
+        legacy_original.is_some() && parsed_original_slots.iter().all(Option::is_none);
+    if let Some(legacy) = legacy_original.as_ref() {
+        // Only upgrade a file that has no per-model records yet. Once model-specific records are
+        // present, the old single value is historical and must never be copied to a newly selected
+        // model.
+        if parsed_original_slots.iter().all(Option::is_none) {
+            if let Some(slot) = original_outfit_slot_for_model(&selected_original_model_id()) {
+                parsed_original_slots[slot] = Some(legacy.clone());
+            }
+        }
+    }
+    *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = legacy_original;
+    *ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = parsed_original_slots;
     if let Some(kind) = preset_selection {
         // A slot may refer to user presets parsed later in the file.
         let kind = if kind == PRESET_WARDROBE && !user_preset_filled(wardrobe_slot()) {
@@ -1568,7 +1689,7 @@ pub fn reload() -> Option<String> {
     }
     // A file of an earlier version, or one written by hand, with a character for Lucia: she has
     // played as someone else. Kept in the file from here on.
-    let mut save_migration = migrate_removed;
+    let mut save_migration = migrate_removed || migrated_legacy_original;
     for lead in 0..LEADS {
         if character(lead).key != 0 && !SWAPPED[lead].swap(true, Relaxed) {
             save_migration = true;
@@ -1636,7 +1757,10 @@ fn validate_settings_text(text: &str) -> Result<(), String> {
                 "on" | "off" | "1" | "0"
             );
         }
-        if key == "lucia_default_outfit" || key == "lucia_original_outfit" {
+        if key == "lucia_default_outfit"
+            || key == "lucia_original_outfit"
+            || original_outfit_slot_for_key(&key).is_some()
+        {
             let lower = value.to_ascii_lowercase();
             if !matches!(lower.as_str(), "off" | "none" | "0" | "")
                 && parse_outfit(&lower).is_none()
@@ -1746,13 +1870,15 @@ pub fn restore_latest_settings_backup() -> Result<PathBuf, String> {
 mod tests {
     use super::{
         apply_custom_model_with_user_preset, consume_first_entry, deactivate_preset_for_world,
-        ensure_slots, named_character_index, outfit_value, parse_outfit, parse_slot_list,
-        parse_ui_language, preset_state, preset_storage_for_key, roster, select_native_look_once,
-        select_user_preset, select_wardrobe_preset, slot_label, slot_list_value,
-        store_native_preset, validate_settings_text, wardrobe_preset, wardrobe_preset_kind,
-        PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK, NATIVE_PRESET_SLOTS,
-        OUTFIT_SLOT_COUNT, PRESET_ACTIVE, PRESET_KIND, PRESET_SLOTS, PRESET_USER, PRESET_WARDROBE,
-        USER_PRESETS, USER_PRESET_START, WARDROBE_SLOT,
+        ensure_slots, named_character_index, original_outfit_for, original_outfit_key,
+        original_outfit_slot_for_key, original_outfit_slot_for_model, outfit_value, parse_outfit,
+        parse_slot_list, parse_ui_language, preset_state, preset_storage_for_key, roster,
+        select_native_look_once, select_user_preset, select_wardrobe_preset, slot_label,
+        slot_list_value, store_native_preset, validate_settings_text, wardrobe_preset,
+        wardrobe_preset_kind, PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
+        NATIVE_PRESET_SLOTS, ORIGINAL_OUTFITS, ORIGINAL_OUTFIT_SLOT_COUNT, OUTFIT_SLOT_COUNT,
+        PRESET_ACTIVE, PRESET_KIND, PRESET_SLOTS, PRESET_USER, PRESET_WARDROBE, USER_PRESETS,
+        USER_PRESET_START, WARDROBE_SLOT,
     };
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -1773,6 +1899,59 @@ mod tests {
         assert_eq!(super::parse_custom_model("off"), Some(0));
         assert_eq!(super::parse_custom_model("custom31"), None);
         assert_eq!(super::parse_custom_model("custom00"), None);
+    }
+
+    #[test]
+    fn original_outfits_have_independent_fixed_and_custom_model_keys() {
+        let mut seen = Vec::new();
+        for model in ["lucia", "mandy", "vicki", "bailey", "custom01", "custom30"] {
+            let slot = original_outfit_slot_for_model(model).unwrap();
+            let key = original_outfit_key(slot).unwrap();
+            assert_eq!(original_outfit_slot_for_key(&key), Some(slot));
+            assert!(!seen.contains(&key), "duplicate key for {model}: {key}");
+            seen.push(key);
+        }
+        assert_eq!(original_outfit_slot_for_model("lucia"), Some(0));
+        assert_eq!(original_outfit_slot_for_model("mandy"), Some(1));
+        assert_eq!(original_outfit_slot_for_model("vicki"), Some(2));
+        assert_eq!(original_outfit_slot_for_model("bailey"), Some(3));
+        assert_eq!(original_outfit_slot_for_model("custom01"), Some(4));
+        assert_eq!(
+            original_outfit_slot_for_model("custom30"),
+            Some(ORIGINAL_OUTFIT_SLOT_COUNT - 1)
+        );
+        assert_eq!(original_outfit_slot_for_model("custom31"), None);
+        assert_eq!(
+            original_outfit_slot_for_key("lucia_original_outfit_custom_30"),
+            Some(ORIGINAL_OUTFIT_SLOT_COUNT - 1)
+        );
+    }
+
+    #[test]
+    fn original_outfits_store_each_model_independently() {
+        let previous = ORIGINAL_OUTFITS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mandy = SavedOutfit {
+            filed: 0x1111_1111,
+            pieces: vec![(0x0111_1111, 0x44e2_1c90)],
+        };
+        let vicki = SavedOutfit {
+            filed: 0x2222_2222,
+            pieces: vec![(0x0222_2222, 0x44e2_1c90)],
+        };
+        {
+            let mut slots = ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
+            slots.resize(ORIGINAL_OUTFIT_SLOT_COUNT, None);
+            slots[original_outfit_slot_for_model("mandy").unwrap()] = Some(mandy.clone());
+            slots[original_outfit_slot_for_model("vicki").unwrap()] = Some(vicki.clone());
+        }
+        assert_eq!(original_outfit_for("mandy"), Some(mandy));
+        assert_eq!(original_outfit_for("vicki"), Some(vicki));
+        assert_eq!(original_outfit_for("bailey"), None);
+        assert_eq!(original_outfit_for("custom01"), None);
+        *ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = previous;
     }
 
     #[test]
