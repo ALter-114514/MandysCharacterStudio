@@ -348,6 +348,7 @@ static GAMEPAD_NAV_MASK: AtomicU32 = AtomicU32::new(0);
 static GAMEPAD_NAV_REPEAT_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static GAMEPAD_OPEN_CHORD_DOWN: AtomicBool = AtomicBool::new(false);
 static GAMEPAD_PANEL_RELEASE_WAIT: AtomicBool = AtomicBool::new(false);
+static GAMEPAD_FAMILY: AtomicU8 = AtomicU8::new(GamepadFamily::Generic as u8);
 
 #[derive(Clone, Copy)]
 struct PanelMouseEvent {
@@ -1348,6 +1349,8 @@ struct Sdl3PanelGamepadApi {
     get_gamepad_from_id: unsafe extern "C" fn(u32) -> *mut std::ffi::c_void,
     get_gamepad_button: unsafe extern "C" fn(*mut std::ffi::c_void, i32) -> u8,
     get_gamepad_axis: unsafe extern "C" fn(*mut std::ffi::c_void, i32) -> i16,
+    get_gamepad_type_for_id: Option<unsafe extern "C" fn(u32) -> i32>,
+    get_gamepad_name_for_id: Option<unsafe extern "C" fn(u32) -> *const std::os::raw::c_char>,
     free: unsafe extern "C" fn(*mut std::ffi::c_void),
 }
 
@@ -1380,6 +1383,10 @@ fn sdl3_panel_gamepad_api() -> Option<&'static Sdl3PanelGamepadApi> {
                 unsafe { GetProcAddress(module, b"SDL_GetGamepadButton\0".as_ptr())? };
             let get_gamepad_axis =
                 unsafe { GetProcAddress(module, b"SDL_GetGamepadAxis\0".as_ptr())? };
+            let get_gamepad_type_for_id =
+                unsafe { GetProcAddress(module, b"SDL_GetGamepadTypeForID\0".as_ptr()) };
+            let get_gamepad_name_for_id =
+                unsafe { GetProcAddress(module, b"SDL_GetGamepadNameForID\0".as_ptr()) };
             let free = unsafe { GetProcAddress(module, b"SDL_free\0".as_ptr())? };
             Some(unsafe {
                 Sdl3PanelGamepadApi {
@@ -1387,11 +1394,120 @@ fn sdl3_panel_gamepad_api() -> Option<&'static Sdl3PanelGamepadApi> {
                     get_gamepad_from_id: std::mem::transmute(get_gamepad_from_id),
                     get_gamepad_button: std::mem::transmute(get_gamepad_button),
                     get_gamepad_axis: std::mem::transmute(get_gamepad_axis),
+                    get_gamepad_type_for_id: get_gamepad_type_for_id
+                        .map(|pointer| std::mem::transmute(pointer)),
+                    get_gamepad_name_for_id: get_gamepad_name_for_id
+                        .map(|pointer| std::mem::transmute(pointer)),
                     free: std::mem::transmute(free),
                 }
             })
         })
         .as_ref()
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+enum GamepadFamily {
+    #[default]
+    Generic = 0,
+    Xbox = 1,
+    PlayStation = 2,
+    Nintendo = 3,
+}
+
+impl GamepadFamily {
+    fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Xbox,
+            2 => Self::PlayStation,
+            3 => Self::Nintendo,
+            _ => Self::Generic,
+        }
+    }
+
+    fn from_sdl_type(kind: i32) -> Option<Self> {
+        match kind {
+            2 | 3 => Some(Self::Xbox),
+            4..=6 => Some(Self::PlayStation),
+            7..=10 => Some(Self::Nintendo),
+            _ => None,
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        if [
+            "playstation",
+            "dualsense",
+            "dualshock",
+            "sony",
+            "ps4",
+            "ps5",
+        ]
+        .iter()
+        .any(|needle| name.contains(needle))
+        {
+            Some(Self::PlayStation)
+        } else if ["nintendo", "switch", "joy-con", "joycon", "gamecube"]
+            .iter()
+            .any(|needle| name.contains(needle))
+        {
+            Some(Self::Nintendo)
+        } else if ["xbox", "xinput"]
+            .iter()
+            .any(|needle| name.contains(needle))
+        {
+            Some(Self::Xbox)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GamepadPrompts {
+    device: &'static str,
+    confirm: &'static str,
+    back: &'static str,
+    favorite: &'static str,
+    open: &'static str,
+}
+
+fn gamepad_prompts_for(family: GamepadFamily) -> GamepadPrompts {
+    match family {
+        GamepadFamily::Xbox => GamepadPrompts {
+            device: "Xbox",
+            confirm: "A",
+            back: "B",
+            favorite: "X",
+            open: "LB+LT+A",
+        },
+        GamepadFamily::PlayStation => GamepadPrompts {
+            device: "PlayStation",
+            confirm: "×",
+            back: "○",
+            favorite: "□",
+            open: "L1+L2+×",
+        },
+        GamepadFamily::Nintendo => GamepadPrompts {
+            device: "Nintendo Switch",
+            confirm: "B",
+            back: "A",
+            favorite: "Y",
+            open: "L+ZL+B",
+        },
+        GamepadFamily::Generic => GamepadPrompts {
+            device: "Gamepad",
+            confirm: "A",
+            back: "B",
+            favorite: "X",
+            open: "L1+L2+A",
+        },
+    }
+}
+
+fn active_gamepad_prompts() -> GamepadPrompts {
+    gamepad_prompts_for(GamepadFamily::from_code(GAMEPAD_FAMILY.load(Relaxed)))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1404,6 +1520,8 @@ struct PanelGamepadState {
     left: bool,
     right: bool,
     open_chord: bool,
+    connected: bool,
+    family: Option<GamepadFamily>,
 }
 
 impl PanelGamepadState {
@@ -1417,12 +1535,28 @@ impl PanelGamepadState {
             left: self.left || other.left,
             right: self.right || other.right,
             open_chord: self.open_chord || other.open_chord,
+            connected: self.connected || other.connected,
+            family: self.family.or(other.family),
         }
     }
 }
 
 fn gamepad_open_chord_pressed(confirm: bool, left_shoulder: bool, left_trigger: bool) -> bool {
     confirm && left_shoulder && left_trigger
+}
+
+fn sdl3_gamepad_family(api: &Sdl3PanelGamepadApi, id: u32) -> Option<GamepadFamily> {
+    if let Some(get_name) = api.get_gamepad_name_for_id {
+        let pointer = unsafe { get_name(id) };
+        if !pointer.is_null() {
+            let name = unsafe { std::ffi::CStr::from_ptr(pointer) }.to_string_lossy();
+            if let Some(family) = GamepadFamily::from_name(&name) {
+                return Some(family);
+            }
+        }
+    }
+    api.get_gamepad_type_for_id
+        .and_then(|get_type| GamepadFamily::from_sdl_type(unsafe { get_type(id) }))
 }
 
 fn sdl3_panel_gamepad_state() -> PanelGamepadState {
@@ -1441,15 +1575,19 @@ fn sdl3_panel_gamepad_state() -> PanelGamepadState {
         if gamepad.is_null() {
             continue;
         }
+        state.connected = true;
+        if state.family.is_none() {
+            state.family = sdl3_gamepad_family(api, id);
+        }
         let button = |code: i32| unsafe { (api.get_gamepad_button)(gamepad, code) } != 0;
         let axis = |code: i32| unsafe { (api.get_gamepad_axis)(gamepad, code) };
         state.confirm |= button(0); // South / A
         state.cancel |= button(1); // East / B
         state.favorite |= button(2); // West / X
-        state.up |= button(11) || axis(1) < -18_000; // D-pad or left stick up
-        state.down |= button(12) || axis(1) > 18_000;
-        state.left |= button(13) || axis(0) < -18_000;
-        state.right |= button(14) || axis(0) > 18_000;
+        state.up |= button(11) || axis(1) < -18_000 || axis(3) < -18_000;
+        state.down |= button(12) || axis(1) > 18_000 || axis(3) > 18_000;
+        state.left |= button(13) || axis(0) < -18_000 || axis(2) < -18_000;
+        state.right |= button(14) || axis(0) > 18_000 || axis(2) > 18_000;
         state.open_chord |= gamepad_open_chord_pressed(
             button(0),
             button(9),        // Left shoulder / L1
@@ -1476,15 +1614,25 @@ fn xinput_panel_gamepad_state() -> PanelGamepadState {
             confirm: buttons & 0x1000 != 0,  // A
             cancel: buttons & 0x2000 != 0,   // B
             favorite: buttons & 0x4000 != 0, // X / West
-            up: buttons & 0x0001 != 0 || raw.Gamepad.sThumbLY > 18_000,
-            down: buttons & 0x0002 != 0 || raw.Gamepad.sThumbLY < -18_000,
-            left: buttons & 0x0004 != 0 || raw.Gamepad.sThumbLX < -18_000,
-            right: buttons & 0x0008 != 0 || raw.Gamepad.sThumbLX > 18_000,
+            up: buttons & 0x0001 != 0
+                || raw.Gamepad.sThumbLY > 18_000
+                || raw.Gamepad.sThumbRY > 18_000,
+            down: buttons & 0x0002 != 0
+                || raw.Gamepad.sThumbLY < -18_000
+                || raw.Gamepad.sThumbRY < -18_000,
+            left: buttons & 0x0004 != 0
+                || raw.Gamepad.sThumbLX < -18_000
+                || raw.Gamepad.sThumbRX < -18_000,
+            right: buttons & 0x0008 != 0
+                || raw.Gamepad.sThumbLX > 18_000
+                || raw.Gamepad.sThumbRX > 18_000,
             open_chord: gamepad_open_chord_pressed(
                 buttons & 0x1000 != 0,
                 buttons & 0x0100 != 0,         // Left shoulder / L1
                 raw.Gamepad.bLeftTrigger > 96, // Left trigger / L2
             ),
+            connected: true,
+            family: Some(GamepadFamily::Xbox),
         };
         combined = combined.merged(current);
     }
@@ -1492,7 +1640,18 @@ fn xinput_panel_gamepad_state() -> PanelGamepadState {
 }
 
 fn panel_gamepad_state() -> PanelGamepadState {
-    xinput_panel_gamepad_state().merged(sdl3_panel_gamepad_state())
+    let xinput = xinput_panel_gamepad_state();
+    let sdl = sdl3_panel_gamepad_state();
+    let mut combined = xinput.merged(sdl);
+    // SDL can identify PlayStation and Nintendo controllers that XInput wrappers report as Xbox.
+    // Prefer a specific SDL family when one is available.
+    if let Some(family) = sdl
+        .family
+        .filter(|family| *family != GamepadFamily::Generic)
+    {
+        combined.family = Some(family);
+    }
+    combined
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1534,6 +1693,12 @@ fn compact_gamepad_action() -> CompactGamepadAction {
 
 fn poll_compact_gamepad() {
     let state = panel_gamepad_state();
+    let family = if state.connected {
+        state.family.unwrap_or(GamepadFamily::Generic)
+    } else {
+        GamepadFamily::Generic
+    };
+    GAMEPAD_FAMILY.store(family as u8, Relaxed);
     let chord_was_down = GAMEPAD_OPEN_CHORD_DOWN.swap(state.open_chord, Relaxed);
     if state.open_chord && !chord_was_down {
         let was_open = OPEN.load(Relaxed);
@@ -8163,12 +8328,16 @@ unsafe fn paint_compact(hwnd: HWND) {
             detail_font,
         );
 
+        let gamepad = active_gamepad_prompts();
+        let confirm_key = format!("Enter / {}", gamepad.confirm);
+        let cancel_key = format!("Esc / {}", gamepad.back);
+        let favorite_key = format!("F / {}", gamepad.favorite);
         let mut hint_x = 18;
         hint_x += paint_key_hint(
             hdc,
             hint_x,
             600,
-            "Enter / A",
+            &confirm_key,
             if english { "Apply" } else { "应用" },
             detail_font,
             detail_font,
@@ -8177,7 +8346,7 @@ unsafe fn paint_compact(hwnd: HWND) {
             hdc,
             hint_x,
             600,
-            "Esc / B",
+            &cancel_key,
             if english { "Close" } else { "关闭" },
             detail_font,
             detail_font,
@@ -8195,7 +8364,7 @@ unsafe fn paint_compact(hwnd: HWND) {
             hdc,
             hint_x,
             600,
-            "F / X",
+            &favorite_key,
             if english { "Fav" } else { "收藏" },
             detail_font,
             detail_font,
@@ -8214,8 +8383,8 @@ unsafe fn paint_compact(hwnd: HWND) {
             hdc,
             hint_x + 8,
             626,
-            "L1+L2+A",
-            "手柄面板 / Gamepad",
+            gamepad.open,
+            if english { "Gamepad" } else { "手柄面板" },
             detail_font,
             detail_font,
         );
@@ -8553,31 +8722,53 @@ unsafe fn paint_wheel(hwnd: HWND) {
                 false,
             );
         }
-        let hints = if WHEEL_ROOT.load(Relaxed) {
+        let gamepad = active_gamepad_prompts();
+        let hints: [String; 3] = if WHEEL_ROOT.load(Relaxed) {
             if english {
                 [
-                    "Arrows / Wheel: Choose a feature wheel",
-                    "Enter/A: Open feature wheel · Esc/B or =: Close",
-                    "F/X Favorite · - Language · L1+L2+A Open",
+                    "D-Pad / Stick / Wheel: Choose a wheel".to_owned(),
+                    format!(
+                        "Enter / {}: Open · Esc / {}: Close",
+                        gamepad.confirm, gamepad.back
+                    ),
+                    format!(
+                        "{} · {}: Favorite · {}: Open",
+                        gamepad.device, gamepad.favorite, gamepad.open
+                    ),
                 ]
             } else {
                 [
-                    "方向键 / 滚轮：选择功能轮盘",
-                    "Enter/A：进入功能轮盘 · Esc/B 或 =：关闭",
-                    "F/X 收藏 · - 语言 · L1+L2+A 打开",
+                    "十字键 / 摇杆 / 滚轮：选择功能轮盘".to_owned(),
+                    format!(
+                        "Enter / {} 进入 · Esc / {} 关闭",
+                        gamepad.confirm, gamepad.back
+                    ),
+                    format!(
+                        "{} · {} 收藏 · {} 打开",
+                        gamepad.device, gamepad.favorite, gamepad.open
+                    ),
                 ]
             }
         } else if english {
             [
-                "Arrows / Wheel: Switch wheel entries",
-                "Enter/A: Confirm · Click Center or Esc/B: Wheel Menu",
-                "=: Close · F/X Favorite · - Language",
+                "D-Pad / Stick / Wheel: Switch entries".to_owned(),
+                format!(
+                    "Enter / {}: Confirm · Esc / {}: Wheel menu",
+                    gamepad.confirm, gamepad.back
+                ),
+                format!(
+                    "{} · {}: Favorite · =: Close",
+                    gamepad.device, gamepad.favorite
+                ),
             ]
         } else {
             [
-                "方向键 / 滚轮：切换当前轮盘项目",
-                "Enter/A：确认 · 点击中心或 Esc/B：轮盘选择",
-                "= 关闭 · F/X 收藏 · - 语言",
+                "十字键 / 摇杆 / 滚轮：切换项目".to_owned(),
+                format!(
+                    "Enter / {} 确认 · Esc / {} 选盘",
+                    gamepad.confirm, gamepad.back
+                ),
+                format!("{} · {} 收藏 · = 关闭", gamepad.device, gamepad.favorite),
             ]
         };
         for (index, hint) in hints.into_iter().enumerate() {
@@ -8589,7 +8780,7 @@ unsafe fn paint_wheel(hwnd: HWND) {
                     WHEEL_HINT_W - 32,
                     20,
                 ),
-                hint,
+                &hint,
                 hint_font,
                 if index == 0 { TEXT_MUTED } else { TEXT },
                 false,
@@ -9643,6 +9834,56 @@ mod tests {
         assert!(!gamepad_open_chord_pressed(false, true, true));
         assert!(!gamepad_open_chord_pressed(true, false, true));
         assert!(!gamepad_open_chord_pressed(true, true, false));
+    }
+
+    #[test]
+    fn detected_gamepads_use_their_native_button_prompts() {
+        assert_eq!(
+            GamepadFamily::from_name("DualSense Wireless Controller"),
+            Some(GamepadFamily::PlayStation)
+        );
+        assert_eq!(
+            GamepadFamily::from_name("Nintendo Switch Pro Controller"),
+            Some(GamepadFamily::Nintendo)
+        );
+        assert_eq!(
+            GamepadFamily::from_name("Xbox Wireless Controller"),
+            Some(GamepadFamily::Xbox)
+        );
+        assert_eq!(GamepadFamily::from_sdl_type(3), Some(GamepadFamily::Xbox));
+        assert_eq!(
+            GamepadFamily::from_sdl_type(5),
+            Some(GamepadFamily::PlayStation)
+        );
+        assert_eq!(
+            GamepadFamily::from_sdl_type(8),
+            Some(GamepadFamily::Nintendo)
+        );
+        let xbox = gamepad_prompts_for(GamepadFamily::Xbox);
+        assert_eq!(
+            (xbox.confirm, xbox.back, xbox.favorite, xbox.open),
+            ("A", "B", "X", "LB+LT+A")
+        );
+        let playstation = gamepad_prompts_for(GamepadFamily::PlayStation);
+        assert_eq!(
+            (
+                playstation.confirm,
+                playstation.back,
+                playstation.favorite,
+                playstation.open
+            ),
+            ("×", "○", "□", "L1+L2+×")
+        );
+        let nintendo = gamepad_prompts_for(GamepadFamily::Nintendo);
+        assert_eq!(
+            (
+                nintendo.confirm,
+                nintendo.back,
+                nintendo.favorite,
+                nintendo.open
+            ),
+            ("B", "A", "Y", "L+ZL+B")
+        );
     }
 
     #[test]

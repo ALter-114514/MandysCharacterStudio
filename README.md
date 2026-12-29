@@ -68,7 +68,7 @@
 | **Game build** | GTA VI Xbox build **1.0.2.1** only |
 | **Runtime** | VODKA with VISE Luau and native-menu bridge |
 | **Panel** | Press `=`; English / Simplified Chinese |
-| **Current version** | v0.1.81 source |
+| **Current version** | v0.1.82 source |
 | **Published release** | v0.1.63 |
 
 ### Features
@@ -88,7 +88,16 @@
 - **Panel input isolation:** the mod blocks game input while the panel is open; behavior depends on the host runtime and should be reported if it fails.
 - **No backpack/carried-item logic:** Mandy's Character Studio does not track, preserve, re-attach, or compose game-owned backpack, strap, parachute, or mission-prop layers; those remain entirely under the original game logic.
 
-### What's new in v0.1.81
+### What's new in v0.1.82
+
+- **Controller detection:** use SDL3 gamepad names/types and XInput fallback to identify Xbox,
+  PlayStation and Nintendo Switch controllers.
+- **Native button prompts:** wheel hints and compact-panel footer labels now show the detected
+  family's actual confirm/back/favorite/open buttons.
+- **Both sticks:** either the left or right stick navigates the wheel and list, together with the
+  D-pad.
+
+### v0.1.81 highlights
 
 - **True transparent canvas:** only the wheel sectors, center circle and separate hint card are
   painted. Everything outside them is color-key transparent, showing the unmodified game scene
@@ -484,7 +493,7 @@ Upstream portions retain their original copyrights and notices. Every redistribu
 
 ## 中文
 
-**当前版本：v0.1.81 源码 · 公开发布版：v0.1.63**
+**当前版本：v0.1.82 源码 · 公开发布版：v0.1.63**
 
 Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 等兼容 VISE 的运行时**加载的游戏内主角、服装和自定义 NPC 外观管理 Mod。
 
@@ -503,7 +512,7 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 | **游戏版本** | 仅 GTA VI Xbox 版 **1.0.2.1** |
 | **运行时** | VODKA + VISE Luau 与原生菜单桥接 |
 | **面板** | 按 `=` 打开；支持英文 / 简体中文 |
-| **当前版本** | v0.1.81 源码 |
+| **当前版本** | v0.1.82 源码 |
 | **公开发布版** | v0.1.63 |
 
 ### 功能
@@ -523,6 +532,13 @@ Mandy's Character Studio 是用于 **GTA VI Xbox 版 1.0.2.1**、通过 **VODKA 
 - **面板按键：** 按 `=` 打开或关闭面板。VODKA 的 `F9` 帧率显示和 `F10` 设置菜单不受影响。
 - **面板输入隔离：** 面板打开时 Mod 会阻止游戏输入；效果取决于运行时，如失效请反馈。
 - **不处理背包/携带物：** Mandy's Character Studio 不跟踪、不保存、不重新附加也不合成游戏自带的背包、背带、降落伞或任务道具外观层，这些内容完全交回游戏原逻辑处理。
+
+### v0.1.82 更新内容
+
+- **手柄自动识别：** 通过 SDL3 手柄名称与类型接口识别设备，并用 XInput 作为 Xbox 手柄回退，区分 Xbox、PlayStation 和 Nintendo Switch。
+- **对应按键提示：** 轮盘提示与列表底部提示会显示对应设备按键：Xbox 使用 `A/B/X`，PlayStation 使用 `×/○/□`，Nintendo 使用 `B/A/Y`，打开组合键也同步适配。
+- **左右摇杆都可导航：** 除十字键外，左摇杆和右摇杆都可以控制轮盘与列表。
+- **统一动作映射：** 南键确认、东键返回、西键收藏，左肩键+左扳机+南键开关面板。
 
 ### v0.1.81 更新内容
 

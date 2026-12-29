@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.82 — Device-aware gamepad controls
+
+- Detect connected controllers through SDL3's gamepad name and type APIs, with XInput as an Xbox
+  fallback. Identify Xbox, PlayStation and Nintendo Switch families.
+- Show native button labels in wheel and compact-panel prompts: Xbox `A/B/X`, PlayStation
+  `×/○/□`, and Nintendo `B/A/Y`, with matching open-panel chords.
+- Make both left and right sticks drive wheel and list navigation in addition to the D-pad.
+- Preserve normalized controller action handling: South confirms, East goes back, West toggles
+  favorite, and the left-shoulder/left-trigger/South chord opens or closes the panel.
+
 ## 0.1.81 — Truly transparent wheel canvas
 
 - Use a layered-window color key for wheel mode so every pixel outside the ring sectors, center
