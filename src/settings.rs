@@ -134,6 +134,8 @@ static RESTORE: AtomicBool = AtomicBool::new(false);
 /// The panel language is user-facing UI state, independent of game appearance settings.
 /// 0 = Simplified Chinese (the existing default), 1 = English.
 static UI_LANGUAGE: AtomicU8 = AtomicU8::new(0);
+/// Panel presentation: 0 = compact list, 1 = radial wheel.
+static UI_STYLE: AtomicU8 = AtomicU8::new(0);
 /// "Swap places" (alpha 1.3): the character a lead plays as is shown as that lead wherever the
 /// game has them, so that no scene shows the same character twice. On by default in the
 /// Mandy-only build (Mandy's own story scenes show Lucia in her place).
@@ -193,6 +195,10 @@ pub fn ui_is_english() -> bool {
     UI_LANGUAGE.load(Relaxed) == 1
 }
 
+pub fn ui_is_wheel() -> bool {
+    UI_STYLE.load(Relaxed) == 1
+}
+
 pub fn diagnostic_summary() -> String {
     let lucia = character(0);
     let jason = character(1);
@@ -214,6 +220,7 @@ pub fn diagnostic_summary() -> String {
          recent_outfits: {}\r\n\
          jason_character: {} ({})\r\n\
          ui_language: {}\r\n\
+         ui_style: {}\r\n\
          naked_active: {}\r\n",
         crate::VERSION,
         !restore(),
@@ -231,6 +238,7 @@ pub fn diagnostic_summary() -> String {
         jason.id,
         jason.name,
         if ui_is_english() { "en" } else { "zh" },
+        if ui_is_wheel() { "wheel" } else { "list" },
         crate::wears::naked_on(),
     )
 }
@@ -239,6 +247,14 @@ fn parse_ui_language(value: &str) -> Option<u8> {
     match value.trim().to_ascii_lowercase().as_str() {
         "zh" | "zh-cn" | "chinese" | "0" => Some(0),
         "en" | "english" | "1" => Some(1),
+        _ => None,
+    }
+}
+
+fn parse_ui_style(value: &str) -> Option<u8> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "list" | "compact" | "0" => Some(0),
+        "wheel" | "radial" | "wheel-menu" | "1" => Some(1),
         _ => None,
     }
 }
@@ -252,6 +268,18 @@ pub fn toggle_ui_language() -> bool {
         true
     } else {
         UI_LANGUAGE.store(previous, Relaxed);
+        false
+    }
+}
+
+pub fn set_ui_style(wheel: bool) -> bool {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = UI_STYLE.load(Relaxed);
+    UI_STYLE.store(u8::from(wheel), Relaxed);
+    if save() {
+        true
+    } else {
+        UI_STYLE.store(previous, Relaxed);
         false
     }
 }
@@ -1036,6 +1064,7 @@ const HEAD: &str = "\
 ; lucia_preset: remembers the last panel slot. It is NOT auto-applied on startup or save load;
 ; the game's original outfit stays visible until the player clicks a panel preset in that world.
 ; ui_language: zh (default) or en; the panel also has a language toggle.
+; ui_style: list (default) or wheel; both use = to open and close the panel.
 ; Mandy's nine native clothes are an ADDITIVE preset list. They never replace, intercept or
 ; rename any of the game's original Saved-outfit rows.
 ; The mod-side panel has 18 persistent slots: wardrobe_1 through wardrobe_9 are Mandy's native
@@ -1077,9 +1106,10 @@ pub fn file() -> Option<PathBuf> {
 fn text_now() -> String {
     let head: String = HEAD.lines().map(|l| format!("{l}\r\n")).collect();
     let mut text = format!(
-        "{head}mod = {}\r\nui_language = {}\r\nlucia = {}\r\nlucia_look = {}\r\nlucia_preset = {}\r\nlucia_preset_slot = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_custom_model = {}\r\nlucia_default_outfit = {}\r\nlucia_original_outfit = {}\r\nlucia_favorite_outfits = {}\r\nlucia_recent_outfits = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\n",
+        "{head}mod = {}\r\nui_language = {}\r\nui_style = {}\r\nlucia = {}\r\nlucia_look = {}\r\nlucia_preset = {}\r\nlucia_preset_slot = {}\r\nwardrobe = {}\r\nlucia_clothes = {}\r\nlucia_custom_model = {}\r\nlucia_default_outfit = {}\r\nlucia_original_outfit = {}\r\nlucia_favorite_outfits = {}\r\nlucia_recent_outfits = {}\r\njason = {}\r\njason_look = {}\r\njason_wardrobe = {}\r\nswap_places = {}\r\nlucia_was_swapped = {}\r\njason_was_swapped = {}\r\nlucia_body = {}\r\njason_body = {}\r\n",
         if restore() { "off" } else { "on" },
         if ui_is_english() { "en" } else { "zh" },
+        if ui_is_wheel() { "wheel" } else { "list" },
         character(0).id,
         look(0),
         preset_text(),
@@ -1490,6 +1520,11 @@ pub fn reload() -> Option<String> {
                     UI_LANGUAGE.store(language, Relaxed);
                 }
             }
+            "ui_style" | "panel_style" => {
+                if let Some(style) = parse_ui_style(&v) {
+                    UI_STYLE.store(style, Relaxed);
+                }
+            }
             "wardrobe" | "lucia_wardrobe" => WARDROBE[0].store(
                 match v.as_str() {
                     // "on" is what "auto" was (and "auto" is still read): the menu has
@@ -1872,8 +1907,8 @@ mod tests {
         apply_custom_model_with_user_preset, consume_first_entry, deactivate_preset_for_world,
         ensure_slots, named_character_index, original_outfit_for, original_outfit_key,
         original_outfit_slot_for_key, original_outfit_slot_for_model, outfit_value, parse_outfit,
-        parse_slot_list, parse_ui_language, preset_state, preset_storage_for_key, roster,
-        select_native_look_once, select_user_preset, select_wardrobe_preset, slot_label,
+        parse_slot_list, parse_ui_language, parse_ui_style, preset_state, preset_storage_for_key,
+        roster, select_native_look_once, select_user_preset, select_wardrobe_preset, slot_label,
         slot_list_value, store_native_preset, validate_settings_text, wardrobe_preset,
         wardrobe_preset_kind, PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
         NATIVE_PRESET_SLOTS, ORIGINAL_OUTFITS, ORIGINAL_OUTFIT_SLOT_COUNT, OUTFIT_SLOT_COUNT,
@@ -2168,6 +2203,15 @@ mod tests {
         assert_eq!(parse_ui_language("en"), Some(1));
         assert_eq!(parse_ui_language("English"), Some(1));
         assert_eq!(parse_ui_language("auto"), None);
+    }
+
+    #[test]
+    fn ui_style_parser_accepts_list_and_wheel_names() {
+        assert_eq!(parse_ui_style("list"), Some(0));
+        assert_eq!(parse_ui_style("compact"), Some(0));
+        assert_eq!(parse_ui_style("wheel"), Some(1));
+        assert_eq!(parse_ui_style("radial"), Some(1));
+        assert_eq!(parse_ui_style("unknown"), None);
     }
 
     #[test]

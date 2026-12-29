@@ -506,6 +506,38 @@ pub fn candidate_count(slot: usize) -> usize {
         .filter(|pick| pick.slot == Some(slot))
         .map_or(0, |pick| pick.options.len())
 }
+pub fn active_candidate_count() -> usize {
+    PICK.lock()
+        .ok()
+        .filter(|pick| pick.slot.is_some())
+        .map_or(0, |pick| pick.options.len())
+}
+pub fn candidate_summary(slot: usize) -> Option<String> {
+    let p = PICK.lock().ok()?;
+    if p.slot != Some(slot) {
+        return None;
+    }
+    let candidate = p.options.get(p.index)?;
+    Some(format!(
+        "{}/{} · {:.1}m · #{}",
+        p.index + 1,
+        p.options.len(),
+        candidate.distance,
+        candidate.row.index
+    ))
+}
+pub fn active_candidate_summary() -> Option<String> {
+    let p = PICK.lock().ok()?;
+    p.slot?;
+    let candidate = p.options.get(p.index)?;
+    Some(format!(
+        "{}/{} · {:.1}m · #{}",
+        p.index + 1,
+        p.options.len(),
+        candidate.distance,
+        candidate.row.index
+    ))
+}
 pub fn next() {
     let mut p = PICK.lock().unwrap_or_else(|e| e.into_inner());
     if !p.options.is_empty() {
@@ -549,13 +581,13 @@ pub fn search(base: usize, i: usize) -> String {
     if p.options.is_empty() {
         "12 米内没有可保存的女性角色，原记录保留".into()
     } else {
-        "已按距离排列；可用“下一人”选择目标，再点“确认保存”。".into()
+        "已找到附近角色；用“下一个候选”核对，再点“确认保存”。".into()
     }
 }
 pub fn confirm(base: usize, i: usize) -> Result<String, &'static str> {
     let mut p = PICK.lock().map_err(|_| "请重新选择照片")?;
-    if p.slot != Some(i) {
-        return Err("目标已变，请重新查找");
+    if p.slot.is_none() {
+        return Err("请先扫描附近角色");
     }
     let c = p
         .options

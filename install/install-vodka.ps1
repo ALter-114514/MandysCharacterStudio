@@ -51,7 +51,7 @@ if ($VodkaPath) {
 } else {
     Add-Type -AssemblyName System.Windows.Forms
     $picker = New-Object System.Windows.Forms.FolderBrowserDialog
-    $picker.Description = "Select the VODKA folder (the folder containing vodka.exe)."
+    $picker.Description = "Select the VODKA folder (containing vodka.exe or vodka-continued.exe)."
     $picker.ShowNewFolderButton = $false
     try {
         if ($picker.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
@@ -64,11 +64,14 @@ if ($VodkaPath) {
     }
     $vodkaRoot = Resolve-VodkaRoot $VodkaPath
 }
-if (-not (Test-Path -LiteralPath (Join-Path $vodkaRoot "vodka.exe") -PathType Leaf)) {
-    throw "vodka.exe was not found in $vodkaRoot"
+$vodkaExecutables = @("vodka.exe", "vodka-continued.exe")
+if (-not ($vodkaExecutables | Where-Object {
+    Test-Path -LiteralPath (Join-Path $vodkaRoot $_) -PathType Leaf
+})) {
+    throw "vodka.exe or vodka-continued.exe was not found in $vodkaRoot"
 }
 
-$running = @(Get-Process -Name vodka, vodka-launcher, game_scarlett_master -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name vodka, vodka-launcher, vodka-continued, vodka-continued-launcher, game_scarlett_master -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
     $names = ($running | ForEach-Object { "{0} (PID {1})" -f $_.ProcessName, $_.Id }) -join ", "
     throw "Close VODKA and the game before installing. Running process(es): $names"

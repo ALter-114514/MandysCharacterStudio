@@ -1,5 +1,221 @@
 # Changelog
 
+## 0.1.81 — Truly transparent wheel canvas
+
+- Use a layered-window color key for wheel mode so every pixel outside the ring sectors, center
+  circle and separate hint card is fully transparent. The game is no longer dimmed or covered by
+  a full-screen background or mask.
+- Remove the full-screen gradient, matte vertical bands and wheel shadow from the painted wheel.
+- Remove the vertical frost bands from the hint card so the entire wheel presentation contains no
+  striped backdrop.
+- Remove the horizontal highlight line from the center circle. The hub is now a clean complete
+  glass circle containing only the current category name.
+- Keep list mode unchanged and preserve the existing wheel interaction logic, gap hit testing and
+  pointer-following focus.
+
+## 0.1.80 — Pointer-following wheel focus
+
+- Move the wheel focus to the sector under the mouse as soon as the pointer moves, instead of
+  waiting for a click before showing the selected highlight.
+- Keep wheel sectors fixed while the pointer moves inside the current group, preventing the
+  highlight target from rotating under the cursor. The wheel advances to the next group only when
+  keyboard, gamepad or mouse-wheel navigation crosses a group boundary.
+- Preserve click behavior: entering a sector changes the highlight, while confirming or
+  double-clicking still performs the selected action.
+- Ignore pointer movement in the enlarged gaps and center hub so it cannot steal the current
+  focus accidentally.
+
+## 0.1.79 — Continuous wheel browsing
+
+- Remove Previous Page and Next Page entries from wheel mode. The list panel keeps its paged
+  workflow, while the wheel now browses the complete filtered catalogue continuously.
+- Left/right arrows and the mouse wheel move through the full outfit or mix-and-match collection
+  in place; the visible wheel sectors rotate with the active selection.
+- Scale the wheel from five to eight large sectors according to the number of entries instead of
+  fixing every wheel at five sectors.
+- Increase angular sector separation from 7 to 11 degrees and the hub-to-ring gap from 30 to
+  38 pixels. Sector hit testing rejects clicks inside the enlarged gaps.
+- Limit sector label width to the actual chord available inside each wedge, preventing text from
+  crossing into adjacent sectors when eight sectors are shown.
+
+## 0.1.78 — Full-screen pure radial wheels
+
+- Remove the hybrid right-hand list. The wheel now uses one pure radial ring at a time, with a
+  maximum of five large selectable sectors.
+- Add a root wheel for choosing feature wheels. Selecting a category replaces the root wheel with
+  that feature's wheel; choosing another category, submenu or page replaces it again.
+- Expand the radial panel to the full current game resolution and calculate the hub, inner ring
+  and outer ring from the shorter screen edge. The wheel scales on 720p, 1080p and larger displays.
+- Increase the gap between sectors to seven degrees and keep a 30-pixel radial separation from the
+  center hub, so adjacent choices no longer meet at thin edges.
+- Keep only the current wheel's category name in the center. Clicking the center or pressing
+  Escape/B returns to the wheel selector; `=` still closes the panel immediately.
+- Keep the status and control guide in a separate non-interactive frosted card at the bottom right.
+
+## 0.1.77 — Frosted-glass single-ring wheel
+
+- Replace the wheel's nested rings with one large ring of five category sectors: Wardrobe,
+  Models, Mix & Match, Profiles and Settings. Saved Outfits remains available inside Wardrobe.
+- Move the current section's selectable entries into a separate frosted-glass list. Only the
+  selected list row uses the warm focus accent; the wheel categories stay visually subordinate.
+- Give the wheel window a cool translucent frosted-glass treatment with matte surface bands,
+  soft reflections, visible borders and increased game-background visibility.
+- Reduce the center hub to the current category name only, removing page counts, duplicate
+  section titles, current-item text, saved-state text and control hints from the hub.
+- Move status and key/gamepad instructions into a separate glass card at the bottom right; it is
+  non-interactive and cannot steal focus or clicks.
+
+## 0.1.76 — Direct custom-slot workflow
+
+- Clicking an empty custom-model slot now opens Apply & Slot Management and queues an automatic
+  scan for eligible female characters within 12 metres.
+- Candidate scanning is decoupled from the destination slot. The management page can open a
+  30-slot selector, and the confirmed candidate can be saved into any chosen slot; occupied
+  destinations still require the existing second overwrite confirmation.
+- Custom-slot rows show a small green status dot when a character is saved and a red dot when the
+  slot is empty. The same indicators appear in both the list and radial-wheel interfaces.
+- Save-destination selection keeps the original scan source intact, so choosing another slot does
+  not discard the current candidate.
+
+## 0.1.75 — Selectable list or radial-wheel panel presentation
+
+- Add a Settings tab with List Panel and Radial Wheel choices, persisted as `ui_style` in
+  `protagonist-swap.ini`.
+- Add a centered 760×760 circular wheel presentation: six top-level tabs on the outer ring,
+  current-page choices on the inner ring, and a central hub showing category, focused item,
+  status and control hints.
+- Support mouse sector selection, mouse-wheel focus movement, keyboard bindings, XInput/SDL3
+  D-pad/left stick, A/Enter confirm, B/Esc cancel and the existing favorites/language shortcuts
+  in wheel mode.
+- The `=` shortcut opens and closes either presentation. Switching presentation saves the choice
+  and closes the panel so it reopens in the selected size and layout.
+
+## 0.1.74 — Favorite shortcut for outfits and mix-and-match selections
+
+- Add `F` while the panel is open to favorite/unfavorite the currently selected outfit in the
+  Outfits or Mix tab.
+- Map controller West/X (`Square` on PlayStation) to the same favorite action, shown in the
+  footer as `F / X 收藏` or `F / X Fav`.
+- Ignore favorite shortcuts on Models, Saved Outfits and Profiles pages with a clear instruction,
+  preventing unrelated selections from being modified.
+
+## 0.1.73 — Gamepad panel shortcut and full controller navigation
+
+- Toggle the panel with `L1 + L2 + A` through both XInput (left bumper + left trigger + A)
+  and SDL3 (left shoulder + left trigger + A) controller APIs.
+- Keep D-pad/left-stick navigation, A confirm and B cancel active while the panel is open.
+- Require the shortcut’s A button and trigger to be released after opening before normal
+  navigation resumes, preventing the held opening chord from activating the first row.
+- Show gamepad mappings in the footer as `Enter / A`, `Esc / B` and `L1+L2+A Gamepad`.
+
+## 0.1.72 — Context-linked navigation across panel selections
+
+- Choosing a mix-and-match part now opens the matching outfit catalogue immediately and focuses
+  the first outfit that contains that part, with the active part kept in the catalogue header.
+- A second separate single click on a selected outfit, saved outfit slot, model slot or profile
+  opens its linked action page instead of requiring Back navigation through the menu tree.
+- Fast double-clicks preserve the existing direct-apply behavior: clothing, saved outfits and
+  profiles apply immediately, while model slots apply saved models or open management for empty
+  slots. Status text now explains the single-click and double-click behavior.
+
+## 0.1.71 — Slot-scoped overwrite and delete confirmation
+
+- Show the selected custom slot in the management header and include its number in every scan,
+  save, apply and delete row so the destination is never ambiguous.
+- Saving over an occupied slot now requires a second click on “Confirm Overwrite” within eight
+  seconds. The first click changes nothing; the armed state names the exact slot and row title.
+- Deleting a saved slot now requires a second click on “Confirm Delete” within eight seconds. The
+  first click does not close the panel, delete data or switch models.
+- Switching tabs, submenus, selected models or scan candidates clears both confirmations. Expired
+  confirmations also clear their armed button state automatically.
+
+## 0.1.70 — Clear custom-slot workflow and restrained console panel motion
+
+- Make custom-slot management explicit: rename controls to Scan Nearby, Next Candidate, Confirm Save,
+  Apply Slot and Delete Slot; show the active candidate as `index/count · distance · style` beside
+  Next Candidate and show each control's prerequisite in the row detail.
+- Keep scan feedback visible while scanning and after cycling candidates, and tell the player when
+  there are no other candidates instead of silently changing hidden state.
+- Reduce visual noise: remove per-row icon tiles, nested outlines, separate footer card, page badge,
+  top-navigation containers and boxed keycaps. Use one accent bar, one flat row highlight and one
+  consistent inline icon language.
+- Reduce list density from 12 to 10 taller rows with more breathing room while retaining the
+  top-right panel height and all submenus.
+- Add 190 ms ease-out focus and screen transitions for keyboard/mouse navigation, tab changes,
+  submenu/page changes and panel opening. Rapid input replaces the previous transition instead of
+  waiting for it to finish.
+
+## 0.1.69 — Minus hotkey for bilingual panel language switching
+
+- Toggle and persist the panel language with the main keyboard `-` key or Numpad Subtract while
+  the panel is open. The shortcut never closes the panel or activates the focused row.
+- Show the new shortcut on its own bottom hint row in both languages: `- 语言 / Language`.
+- Extend the compact panel and footer by 26 pixels so the extra hint row remains inside a clear
+  status region without crowding the list or window border.
+
+## 0.1.68 — Distinct panel surface, stronger focus and icon-led navigation
+
+- Give the compact panel an opaque dark surface, a visible warm-gold outer frame, an inner
+  outline and separate header, navigation, list and footer regions so it reads as an independent
+  window over the game instead of blending into the scene.
+- Rebuild visual hierarchy: bold studio title, compact icon tabs, a gold context row, page badge,
+  framed list, distinct semantic icons and a dedicated status/controls footer.
+- Remove alternating purple row strips. Normal rows use neutral dividers, hover uses a subtle
+  neutral surface, and keyboard focus uses a full warm-gold border, solid focus surface, left
+  accent bar and gold icon tile. The currently equipped state remains a separate green marker.
+- Add vector icons to top-level tabs and every list item, plus keycap-style navigation hints for
+  selection, category switching, scrolling, apply, close and panel toggle.
+- Keep all existing input hit areas, submenu behavior, custom-model groups and modal input
+  isolation unchanged.
+
+## 0.1.67 — Taller hierarchical list and visible custom-model groups
+
+- Increase the compact top-right panel to 430 × 650 and show 12 rows at once.
+- Split every top-level tab into smaller submenus instead of combining browsing, state and action
+  entries in one long list. Every submenu has an explicit Back row.
+- Expose all thirty custom-model slots through three fixed submenus: 1–10, 11–20 and 21–30.
+  Built-in models, model application/slot management and restore/diagnostics are separate pages.
+- Split wardrobe browsing into native, curated, favorites, recent and action submenus; split
+  mix-and-match into parts, outfits and action pages; split saved outfits and profiles into list and
+  action pages.
+
+## 0.1.66 — Compact top-right list panel with keyboard and gamepad navigation
+
+- Replace the large card-grid panel with a 430 × 520 compact list anchored to the top-right.
+- Keep every existing page available through a flat tab strip and scrollable rows; row states show
+  active, owned, not loaded, saved, empty and unavailable states without card containers.
+- Move list focus with the keyboard movement bindings from `Vodka\bindings.ini` or the configured
+  gamepad movement controls. Confirm applies/activates; cancel closes; `=` still opens and closes.
+- Support XInput and SDL3 controllers, including D-pad and left-stick navigation with repeat.
+- Preserve modal input isolation, mouse selection/double-click compatibility and the existing 300
+  outfit catalogue, 30 custom slots, profiles, mix-and-match and native compatibility actions.
+
+## 0.1.65 — Restore saved clothes after switching models
+
+- Clear every current composed-look retry after the game accepts a new model commit, including a
+  retry for the same look pointer. A leftover same-look retry used to block the saved
+  original-outfit restoration queue, so A → B → A restored A's body but left the previous outfit.
+- Queue the target model's saved original outfit as a dedicated post-commit continuation instead
+  of routing it through the speculative wardrobe-retry guard.
+- Accept both the classic `vodka.exe` and the renamed `vodka-continued.exe` in the installer,
+  delayed installer and uninstaller.
+
+## 0.1.64 — Keep legs and body complete after sleep/wake
+
+- Detect the mixed complete-body look produced by a sleep/wake cycle and rebuild it around the
+  selected model's own head, torso and lower body before handing it back to the game.
+- Refresh the selected model and outfit through the streaming bridge when that mixed-body
+  signature appears, because a time skip can recycle the world without firing the usual session
+  hook.
+- Force one delayed local re-application for the repaired wake look so a stale pending retry can
+  no longer suppress the second pass after model resources finish binding.
+- Refuse any mod-driven local dress request that is missing the selected model's complete
+  head/body/legs instead of showing clothes and hair without the lower body.
+- Save pre-switch original outfits from the visible body of the model being left, never from the
+  newly selected model or its composition cache.
+- Clear a character's older saved clothes when that character is visibly wearing its native
+  outfit, so switching away and back cannot revive a stale original-outfit record.
+
 ## 0.1.63 — Independent original-game look memory per character
 
 - Migrate the single `lucia_original_outfit` record into independent entries for Lucia, Mandy,

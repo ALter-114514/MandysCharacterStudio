@@ -21,7 +21,7 @@ $statusPath = Join-Path (Split-Path -Parent $InstallerPath) "install-after-vodka
     Set-Content -LiteralPath $statusPath -Encoding UTF8
 
 while ((Get-Date) -lt $deadline) {
-    $running = @(Get-Process -Name vodka, vodka-launcher, game_scarlett_master -ErrorAction SilentlyContinue)
+    $running = @(Get-Process -Name vodka, vodka-launcher, vodka-continued, vodka-continued-launcher, game_scarlett_master -ErrorAction SilentlyContinue)
     if ($running.Count -eq 0) {
         try {
             $vodkaRoot = (Resolve-Path -LiteralPath $VodkaPath -ErrorAction Stop).Path
