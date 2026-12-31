@@ -21,6 +21,13 @@ pub struct SavedOutfit {
     pub pieces: Vec<ClothingPiece>,
 }
 
+/// Original-game grooming the player selected (fingernails, toenails and tattoos). Unlike the
+/// per-model clothing backup, these layers belong to the player and follow every model switch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedGrooming {
+    pub pieces: Vec<ClothingPiece>,
+}
+
 /// Stable, shareable state for one independent character profile. Runtime addresses, UI language,
 /// Jason, account data and the save-specific original-outfit backup are intentionally excluded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +175,9 @@ static ORIGINAL_OUTFIT: Mutex<Option<SavedOutfit>> = Mutex::new(None);
 /// Independent original-game outfit and portable appearance memory for every selectable character:
 /// four fixed models followed by the thirty custom model slots.
 static ORIGINAL_OUTFITS: Mutex<Vec<Option<SavedOutfit>>> = Mutex::new(Vec::new());
+/// Player-wide original-game nails and tattoos. `None` means the file has not supplied a record yet;
+/// `Some(empty)` is a real record that was observed with no grooming layers.
+static PORTABLE_GROOMING: Mutex<Option<SavedGrooming>> = Mutex::new(None);
 const ORIGINAL_OUTFIT_FIXED_MODELS: [&str; 4] = ["lucia", "mandy", "vicki", "bailey"];
 const ORIGINAL_OUTFIT_CUSTOM_SLOTS: usize = 30;
 const ORIGINAL_OUTFIT_SLOT_COUNT: usize =
@@ -480,6 +490,33 @@ pub fn original_outfit_for(model_id: &str) -> Option<SavedOutfit> {
         .unwrap_or_else(|e| e.into_inner())
         .get(slot)
         .and_then(Clone::clone)
+}
+
+/// Read the original-game nails and tattoos that follow the player between model selections.
+pub fn portable_grooming() -> Option<SavedGrooming> {
+    PORTABLE_GROOMING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Persist only the stable component hashes of original-game nails and tattoos. This does not
+/// touch any model's independent original-clothing record.
+pub fn remember_portable_grooming(grooming: SavedGrooming) -> bool {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = {
+        let mut held = PORTABLE_GROOMING.lock().unwrap_or_else(|e| e.into_inner());
+        if held.as_ref() == Some(&grooming) {
+            return true;
+        }
+        held.replace(grooming)
+    };
+    if save() {
+        true
+    } else {
+        *PORTABLE_GROOMING.lock().unwrap_or_else(|e| e.into_inner()) = previous;
+        false
+    }
 }
 
 /// Persist one model's genuine player-owned outfit and portable appearance. The value is component
@@ -1091,6 +1128,7 @@ const HEAD: &str = "\
 ; lucia_original_outfit_lucia / _mandy / _vicki / _bailey and
 ; lucia_original_outfit_custom_01 ... _30: independent original-game clothes and portable
 ; appearance (hair, make-up, nails, tattoos, removable accessories) for each complete model.
+; lucia_portable_grooming: original-game nails and tattoos shared by every selectable model.
 ; lucia_favorite_outfits: comma-separated one-based outfit cards marked with the star button.
 ; lucia_recent_outfits: comma-separated one-based recently requested outfit cards, newest first.
 ; lucia_custom_model: 0 for a fixed model, or 1 through 30 for a live-recorded appearance slot.
@@ -1130,6 +1168,14 @@ fn text_now() -> String {
         body_text(0),
         body_text(1),
     );
+    let grooming = PORTABLE_GROOMING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    text.push_str(&format!(
+        "lucia_portable_grooming = {}\r\n",
+        grooming_value(grooming.as_ref())
+    ));
     let originals = ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner());
     for slot in 0..ORIGINAL_OUTFIT_SLOT_COUNT {
         let Some(outfit) = originals.get(slot).and_then(Option::as_ref) else {
@@ -1441,6 +1487,67 @@ fn parse_outfit(value: &str) -> Option<SavedOutfit> {
     (!pieces.is_empty()).then_some(SavedOutfit { filed, pieces })
 }
 
+fn grooming_value(grooming: Option<&SavedGrooming>) -> String {
+    let Some(grooming) = grooming else {
+        return "off".to_owned();
+    };
+    if grooming.pieces.is_empty() {
+        return "none".to_owned();
+    }
+    let mut pieces = grooming.pieces.clone();
+    pieces.sort_unstable();
+    pieces.dedup();
+    pieces
+        .into_iter()
+        .map(|(component, wardrobe)| format!("{component:08x}:{wardrobe:08x}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_grooming(value: &str) -> Option<Option<SavedGrooming>> {
+    let value = value.trim();
+    if matches!(value, "off" | "0" | "") {
+        return Some(None);
+    }
+    if value == "none" {
+        return Some(Some(SavedGrooming { pieces: Vec::new() }));
+    }
+    const MAX_GROOMING_VALUE_LEN: usize = 4096;
+    const MAX_GROOMING_PIECES: usize = 128;
+    if value.len() > MAX_GROOMING_VALUE_LEN {
+        return None;
+    }
+    let hex32 = |s: &str| {
+        let s = s.trim();
+        let s = s
+            .strip_prefix("0x")
+            .or_else(|| s.strip_prefix("0X"))
+            .unwrap_or(s);
+        (!s.is_empty() && s.len() <= 8)
+            .then(|| u32::from_str_radix(s, 16).ok())
+            .flatten()
+    };
+    let tokens: Vec<_> = value.split(',').collect();
+    if tokens.is_empty() || tokens.len() > MAX_GROOMING_PIECES {
+        return None;
+    }
+    let mut pieces: Vec<ClothingPiece> = tokens
+        .into_iter()
+        .map(|piece| {
+            let (component, wardrobe) = piece.trim().split_once(':')?;
+            if wardrobe.contains(':') {
+                return None;
+            }
+            let component = hex32(component)?;
+            let wardrobe = hex32(wardrobe)?;
+            (component != 0 && wardrobe != 0).then_some((component, wardrobe))
+        })
+        .collect::<Option<_>>()?;
+    pieces.sort_unstable();
+    pieces.dedup();
+    Some(Some(SavedGrooming { pieces }))
+}
+
 fn slot_list_value(slots: &[usize]) -> String {
     if slots.is_empty() {
         return "off".to_owned();
@@ -1502,6 +1609,7 @@ pub fn reload() -> Option<String> {
     let mut parsed_default = None;
     let mut parsed_original = None;
     let mut parsed_original_slots = vec![None; ORIGINAL_OUTFIT_SLOT_COUNT];
+    let mut parsed_grooming: Option<Option<SavedGrooming>> = None;
     let mut parsed_favorites: Option<Vec<usize>> = None;
     let mut parsed_recent: Option<Vec<usize>> = None;
     let mut custom_selection = None;
@@ -1584,6 +1692,11 @@ pub fn reload() -> Option<String> {
             }
             "lucia_default_outfit" => parsed_default = parse_outfit(&v),
             "lucia_original_outfit" => parsed_original = parse_outfit(&v),
+            "lucia_portable_grooming" => {
+                if let Some(grooming) = parse_grooming(&v) {
+                    parsed_grooming = Some(grooming);
+                }
+            }
             "lucia_favorite_outfits" => {
                 if let Some(slots) = parse_slot_list(&v, OUTFIT_SLOT_COUNT) {
                     parsed_favorites = Some(slots);
@@ -1699,7 +1812,31 @@ pub fn reload() -> Option<String> {
         }
     }
     *ORIGINAL_OUTFIT.lock().unwrap_or_else(|e| e.into_inner()) = legacy_original;
+    let mut seeded_grooming: Vec<ClothingPiece> = Vec::new();
+    if parsed_grooming.is_none() {
+        for outfit in parsed_original_slots.iter().flatten() {
+            for &(component, wardrobe) in &outfit.pieces {
+                if (crate::zrox::is_nails(component) || crate::zrox::is_tattoo(component))
+                    && !seeded_grooming.contains(&(component, wardrobe))
+                {
+                    seeded_grooming.push((component, wardrobe));
+                }
+            }
+        }
+        seeded_grooming.sort_unstable();
+    }
     *ORIGINAL_OUTFITS.lock().unwrap_or_else(|e| e.into_inner()) = parsed_original_slots;
+    if let Some(grooming) = parsed_grooming {
+        *PORTABLE_GROOMING.lock().unwrap_or_else(|e| e.into_inner()) = grooming;
+    } else if PORTABLE_GROOMING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_none()
+    {
+        *PORTABLE_GROOMING.lock().unwrap_or_else(|e| e.into_inner()) = Some(SavedGrooming {
+            pieces: seeded_grooming,
+        });
+    }
     if let Some(kind) = preset_selection {
         // A slot may refer to user presets parsed later in the file.
         let kind = if kind == PRESET_WARDROBE && !user_preset_filled(wardrobe_slot()) {
@@ -1806,6 +1943,10 @@ fn validate_settings_text(text: &str) -> Result<(), String> {
         if key == "lucia_favorite_outfits" && parse_slot_list(&value, OUTFIT_SLOT_COUNT).is_none() {
             return Err("收藏列表格式无效".to_owned());
         }
+        if key == "lucia_portable_grooming" && parse_grooming(&value.to_ascii_lowercase()).is_none()
+        {
+            return Err("配置中的原版指甲/纹身字段无效".to_owned());
+        }
         if key == "lucia_recent_outfits" && parse_slot_list(&value, MAX_RECENT_OUTFITS).is_none() {
             return Err("最近使用列表格式无效".to_owned());
         }
@@ -1905,12 +2046,13 @@ pub fn restore_latest_settings_backup() -> Result<PathBuf, String> {
 mod tests {
     use super::{
         apply_custom_model_with_user_preset, consume_first_entry, deactivate_preset_for_world,
-        ensure_slots, named_character_index, original_outfit_for, original_outfit_key,
-        original_outfit_slot_for_key, original_outfit_slot_for_model, outfit_value, parse_outfit,
-        parse_slot_list, parse_ui_language, parse_ui_style, preset_state, preset_storage_for_key,
-        roster, select_native_look_once, select_user_preset, select_wardrobe_preset, slot_label,
-        slot_list_value, store_native_preset, validate_settings_text, wardrobe_preset,
-        wardrobe_preset_kind, PresetStorage, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
+        ensure_slots, grooming_value, named_character_index, original_outfit_for,
+        original_outfit_key, original_outfit_slot_for_key, original_outfit_slot_for_model,
+        outfit_value, parse_grooming, parse_outfit, parse_slot_list, parse_ui_language,
+        parse_ui_style, preset_state, preset_storage_for_key, roster, select_native_look_once,
+        select_user_preset, select_wardrobe_preset, slot_label, slot_list_value,
+        store_native_preset, validate_settings_text, wardrobe_preset, wardrobe_preset_kind,
+        PresetStorage, SavedGrooming, SavedOutfit, CUSTOM_MODEL, FIRST_ENTRY_PENDING, LOOK,
         NATIVE_PRESET_SLOTS, ORIGINAL_OUTFITS, ORIGINAL_OUTFIT_SLOT_COUNT, OUTFIT_SLOT_COUNT,
         PRESET_ACTIVE, PRESET_KIND, PRESET_SLOTS, PRESET_USER, PRESET_WARDROBE, USER_PRESETS,
         USER_PRESET_START, WARDROBE_SLOT,
@@ -2320,5 +2462,24 @@ mod tests {
             assert!(named_character_index(0, id).is_none());
         }
         assert_eq!(named_character_index(1, "photo01"), None);
+    }
+
+    #[test]
+    fn portable_grooming_round_trips_as_stable_component_hashes() {
+        let grooming = SavedGrooming {
+            pieces: vec![(0x01d2_e4c8, 1), (0x027b_4b39, 1), (0x1c75_5e0f, 2)],
+        };
+        let encoded = grooming_value(Some(&grooming));
+        assert_eq!(
+            encoded,
+            "01d2e4c8:00000001,027b4b39:00000001,1c755e0f:00000002"
+        );
+        assert_eq!(parse_grooming(&encoded), Some(Some(grooming)));
+        assert_eq!(
+            parse_grooming("none"),
+            Some(Some(SavedGrooming { pieces: Vec::new() }))
+        );
+        assert_eq!(parse_grooming("off"), Some(None));
+        assert_eq!(parse_grooming("not-a-piece"), None);
     }
 }

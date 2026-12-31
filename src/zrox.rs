@@ -5451,6 +5451,7 @@ static APPEAR_KIND: [u8; 938] = [
 // 0 = other; 1 = hairstyle; 2 = hair colour; 3 = nails.
 // This table follows the same sorted APPEAR hash order.
 include!("zrox_salon_kind.inc");
+include!("zrox_groom_kind.inc");
 
 /// Clothing the wardrobe dresses a ped in (Modmee is_wearable).
 pub fn is_wearable(component: u32) -> bool {
@@ -5481,6 +5482,13 @@ fn appear_salon_kind(component: u32) -> Option<u8> {
     (kind != 0).then_some(kind)
 }
 
+fn appear_groom_kind(component: u32) -> u8 {
+    let Ok(index) = APPEAR.binary_search(&component) else {
+        return 0;
+    };
+    (APPEAR_GROOM_KIND[index / 2] >> ((index % 2) * 4)) & 0xf
+}
+
 /// Z-ROX makeup sub-pages 11-17 (lipstick, eye shadow, eyeliner, blush and lash makeup).
 pub fn is_makeup(component: u32) -> bool {
     appear_kind(component) == Some(1)
@@ -5504,12 +5512,20 @@ pub fn is_salon_hair_or_nails(component: u32) -> bool {
 
 /// Z-ROX appearance sub-pages 18-19 (fingernails and toenails).
 pub fn is_nails(component: u32) -> bool {
-    appear_salon_kind(component) == Some(3)
+    matches!(appear_groom_kind(component), 1 | 2)
+}
+
+pub fn is_fingernail(component: u32) -> bool {
+    appear_groom_kind(component) == 1
+}
+
+pub fn is_toenail(component: u32) -> bool {
+    appear_groom_kind(component) == 2
 }
 
 /// Z-ROX tattoo sub-pages 20-23 (face, chest, back and stomach).
 pub fn is_tattoo(component: u32) -> bool {
-    appear_kind(component) == Some(2)
+    matches!(appear_groom_kind(component), 3..=6)
 }
 
 /// Mandy's physical identity: heads, body parts, bare skin layers and pubic layers. Appearance
@@ -5530,8 +5546,9 @@ pub fn is_body_identity(component: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_appearance, is_body_identity, is_hair_color, is_hair_style, is_makeup, is_nails,
-        is_salon_hair_or_nails, is_tattoo, APPEAR, APPEAR_KIND, APPEAR_SALON_KIND,
+        is_appearance, is_body_identity, is_fingernail, is_hair_color, is_hair_style, is_makeup,
+        is_nails, is_salon_hair_or_nails, is_tattoo, is_toenail, APPEAR, APPEAR_KIND,
+        APPEAR_SALON_KIND,
     };
 
     #[test]
@@ -5572,6 +5589,10 @@ mod tests {
         assert!(is_hair_color(0x0006_5737));
         assert!(is_nails(0x00f9_e728)); // fingernails
         assert!(is_nails(0x0cd0_abc7)); // toenails
+        assert!(is_fingernail(0x00f9_e728));
+        assert!(is_toenail(0x0cd0_abc7));
+        assert!(!is_fingernail(0x0cd0_abc7));
+        assert!(!is_toenail(0x00f9_e728));
         assert!(is_salon_hair_or_nails(0x00f9_e728));
         assert!(!is_hair_style(0x00f9_e728));
         assert!(!is_hair_color(0x00f9_e728));

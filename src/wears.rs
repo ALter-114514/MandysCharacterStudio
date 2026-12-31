@@ -206,6 +206,12 @@ const WARDROBE_ENTRY_SYNC_TTL: std::time::Duration = std::time::Duration::from_s
 /// outfit; a later explicit choice, including a complete saved outfit, is still applied.
 const WARDROBE_ENTRY_GUARD_TTL: std::time::Duration = std::time::Duration::from_secs(4);
 const WARDROBE_ENTRY_GUARD_RECORDS: u8 = 2;
+/// The startup layer-recovery guard protects the restored original layers only during the first
+/// moments after a save loads. A later wardrobe/shop request that omits a layer is a deliberate
+/// player choice (or a new outfit record), not the serialized save look that recovery guarded
+/// against. Keeping the guard alive indefinitely blocked original Lucia clothing, especially
+/// after a guest/mix outfit added extra layers the incoming record did not contain.
+const STARTUP_ORIGINAL_RECOVERY_HOLD_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// Store previews form a short consecutive sequence. Keep the previous hidden preview for a
 /// shopping session, but let old store state expire after leaving the shop.
 const STORE_PREVIEW_HISTORY_TTL: std::time::Duration = std::time::Duration::from_secs(20);
@@ -1740,6 +1746,99 @@ fn is_source_beauty(component: u32) -> bool {
     is_guest_hair(component) || zrox::is_makeup(component)
 }
 
+fn is_portable_grooming(component: u32) -> bool {
+    zrox::is_nails(component) || zrox::is_tattoo(component)
+}
+
+fn portable_grooming_layers(pieces: &[(u32, u32)]) -> Pieces {
+    let mut layers: Pieces = pieces
+        .iter()
+        .copied()
+        .filter(|(component, _)| is_portable_grooming(*component))
+        .collect();
+    layers.sort_unstable();
+    layers.dedup();
+    layers
+}
+
+/// Carry the player's original-game nails and tattoos onto another model. The remembered set is
+/// authoritative for each grooming category it contains: fingernails and toenails each keep their
+/// own slot, while the complete remembered tattoo set replaces a destination model's defaults.
+fn merge_portable_grooming(current: &mut Pieces, grooming: &[(u32, u32)]) -> bool {
+    let saved = portable_grooming_layers(grooming);
+    if saved.is_empty() {
+        return false;
+    }
+    let replaces_fingernails = saved
+        .iter()
+        .any(|(component, _)| zrox::is_fingernail(*component));
+    let replaces_toenails = saved
+        .iter()
+        .any(|(component, _)| zrox::is_toenail(*component));
+    let replaces_tattoos = saved
+        .iter()
+        .any(|(component, _)| zrox::is_tattoo(*component));
+    current.retain(|(component, _)| {
+        !(replaces_fingernails && zrox::is_fingernail(*component))
+            && !(replaces_toenails && zrox::is_toenail(*component))
+            && !(replaces_tattoos && zrox::is_tattoo(*component))
+            && !saved.iter().any(|(saved, _)| saved == component)
+    });
+    for piece in saved {
+        if !current.contains(&piece) {
+            current.push(piece);
+        }
+    }
+    true
+}
+
+fn updated_portable_grooming(
+    saved: &[(u32, u32)],
+    added: &[(u32, u32)],
+    removed: &[(u32, u32)],
+) -> Pieces {
+    let mut next = portable_grooming_layers(saved);
+    next.retain(|piece| !removed.contains(piece));
+    for &piece in added {
+        if !is_portable_grooming(piece.0) {
+            continue;
+        }
+        if zrox::is_fingernail(piece.0) {
+            next.retain(|(component, _)| !zrox::is_fingernail(*component));
+        } else if zrox::is_toenail(piece.0) {
+            next.retain(|(component, _)| !zrox::is_toenail(*component));
+        } else if zrox::is_tattoo(piece.0) {
+            next.retain(|(component, _)| *component != piece.0);
+        }
+        if !next.contains(&piece) {
+            next.push(piece);
+        }
+    }
+    next.sort_unstable();
+    next.dedup();
+    next
+}
+
+fn compose_with_portable_grooming(
+    pieces: &[(u32, u32)],
+    base: &[(u32, u32)],
+    appearance: &[(u32, u32)],
+    grooming: Option<&settings::SavedGrooming>,
+) -> (Pieces, Pieces) {
+    let mut next_appearance = appearance.to_vec();
+    let Some(grooming) = grooming else {
+        return (pieces.to_vec(), next_appearance);
+    };
+    if !merge_portable_grooming(&mut next_appearance, &grooming.pieces)
+        || next_appearance == appearance
+    {
+        return (pieces.to_vec(), next_appearance);
+    }
+    let clothing = clothing_part(pieces, ClothingPart::Whole);
+    let combined = merge_inherited_model_order(pieces, base, &next_appearance, &clothing);
+    (combined, next_appearance)
+}
+
 /// Only positively identified salon and head-accessory slots. Leave unclassified pieces and
 /// gameplay equipment on their existing paths.
 fn is_shop_cosmetic(component: u32) -> bool {
@@ -2120,7 +2219,9 @@ fn merge_kind_one_layer(appearance: &mut Pieces, clothing: &mut Pieces, added: (
     } else if zrox::is_makeup(component) {
         appearance.retain(|(current, _)| !zrox::is_makeup(*current));
     } else if zrox::is_tattoo(component) {
-        appearance.retain(|(current, _)| !zrox::is_tattoo(*current));
+        // Tattoos accumulate across the body. Replacing one product must not erase the player's
+        // other tattoos.
+        appearance.retain(|(current, _)| *current != component);
     } else {
         appearance.retain(|(current, _)| *current != component);
     }
@@ -2973,6 +3074,7 @@ fn remove_patch_sources(pieces: &mut Pieces, selected_id: &str, patch: &OutfitPa
             || is_known_model_body(component)
             || zrox::is_body_identity(component)
             || is_source_beauty(component)
+            || zrox::is_nails(component)
             || zrox::is_makeup(component)
             || zrox::is_tattoo(component)
             || head_accessory_slot(component).is_some();
@@ -3030,6 +3132,7 @@ fn apply_outfit_patch_layers(
         let mapped_slot =
             clothing::slot(piece.0).is_some() || EXTRA_ORIGINAL_OUTFIT_LAYERS.contains(&piece.0);
         let mapped_appearance = is_source_beauty(piece.0)
+            || zrox::is_nails(piece.0)
             || zrox::is_makeup(piece.0)
             || zrox::is_tattoo(piece.0)
             || head_accessory_slot(piece.0).is_some()
@@ -3050,6 +3153,7 @@ fn apply_outfit_patch_layers(
         // layer: keep it last so the composer applies it after the visible clothes instead of
         // moving the new shoe ahead of the outfit it belongs to.
         let protected_appearance = is_source_beauty(piece.0)
+            || zrox::is_nails(piece.0)
             || zrox::is_makeup(piece.0)
             || zrox::is_tattoo(piece.0)
             || head_accessory_slot(piece.0).is_some();
@@ -3247,9 +3351,6 @@ fn merge_lucia_clothes_appearance(
     let replaces_makeup = requested
         .iter()
         .any(|(component, _)| zrox::is_makeup(*component));
-    let replaces_tattoos = requested
-        .iter()
-        .any(|(component, _)| zrox::is_tattoo(*component));
     // The incoming game outfit is authoritative for removable headwear. If a model's native hat
     // or glasses are absent from it, the player removed them; retaining the old baseline made them
     // impossible to take off. A clothing-only record with no appearance data keeps the existing
@@ -3266,7 +3367,6 @@ fn merge_lucia_clothes_appearance(
                 && !((replaces_hair || replaces_hair_accessories)
                     && is_guest_hair_accessory(*component))
                 && !(replaces_makeup && zrox::is_makeup(*component))
-                && !(replaces_tattoos && zrox::is_tattoo(*component))
                 && !(replaces_accessories && is_guest_headwear(*component))
                 && !requested.iter().any(|(requested_component, _)| {
                     // A source record chooses the new state for an exact appearance component.
@@ -4515,6 +4615,9 @@ pub struct Lead {
     /// explicit wardrobe Apply, a non-user model record that is only a strict subset of the
     /// current look must not silently strip restored accessories or garments.
     startup_original_layers_recovered: AtomicBool,
+    /// When the startup original-layers recovery happened, so the protective hold above expires
+    /// instead of blocking every later subset outfit for the rest of the session.
+    startup_original_layers_recovered_at: Mutex<Option<std::time::Instant>>,
     /// One-shot startup recovery for the full portable player look (garments plus hair,
     /// make-up, nails, tattoos and removable accessories). Older protection records stored only
     /// garments, so after the selected model is ready we inspect the first serialized kind-3 save
@@ -4698,6 +4801,7 @@ impl Lead {
             user_back: Mutex::new(None),
             startup_original_outfit_pending: AtomicBool::new(false),
             startup_original_layers_recovered: AtomicBool::new(false),
+            startup_original_layers_recovered_at: Mutex::new(None),
             startup_original_appearance_pending: AtomicBool::new(false),
             mixed_body_recovery_pending: AtomicBool::new(false),
             model_switch_outfit: Mutex::new(None),
@@ -5579,25 +5683,32 @@ impl Lead {
     /// look has actually been accepted by the game, release any panel preset lock so exiting or
     /// rebuilding the model cannot put the old fixed preset back over the chosen outfit.
     fn release_fixed_preset_after_explicit_wardrobe(&self, look: usize) -> bool {
-        if self.index != 0 || !settings::fixed_preset() || look < 0x1_0000 {
+        if self.index != 0 || look < 0x1_0000 {
             return true;
         }
-        self.remember_user_look(look as u64);
-        if !settings::select_user_preset() {
+        let had_fixed_preset = settings::fixed_preset();
+        if had_fixed_preset {
+            self.remember_user_look(look as u64);
+            if !settings::select_user_preset() {
+                say(format_args!(
+                    "{} wears: could not persist native wardrobe override of the fixed preset",
+                    self.name
+                ));
+                return false;
+            }
+            self.preset_once.store(true, Relaxed);
+            self.cancel_delayed_applications();
+            self.clear_wardrobe_request_state();
+        }
+        // The player is wearing a native game outfit again: a mix/preset no longer owns the
+        // visible look, and the startup recovery guard must not block later wardrobe requests.
+        self.settle_confirmed_native_outfit();
+        if had_fixed_preset {
             say(format_args!(
-                "{} wears: could not persist native wardrobe override of the fixed preset",
+                "{} wears: confirmed native wardrobe outfit released the panel preset lock",
                 self.name
             ));
-            return false;
         }
-        self.preset_once.store(true, Relaxed);
-        self.using_panel_outfit.store(false, Relaxed);
-        self.cancel_delayed_applications();
-        self.clear_wardrobe_request_state();
-        say(format_args!(
-            "{} wears: confirmed native wardrobe outfit released the panel preset lock",
-            self.name
-        ));
         true
     }
 
@@ -7017,7 +7128,7 @@ impl Lead {
         if self.index != 0 {
             return;
         }
-        self.startup_original_layers_recovered.store(false, Relaxed);
+        self.clear_startup_original_recovery();
         let now = std::time::Instant::now();
         let previous_confirm = self.wardrobe_confirm_at();
         if previous_confirm.is_some_and(|previous| {
@@ -7622,6 +7733,7 @@ impl Lead {
                     .dress_pending_commit(look as usize, "the settled native wardrobe garment")
                 {
                     DeferredDressOutcome::Applied => {
+                        self.settle_confirmed_native_outfit();
                         crate::overlay::finish_progress("服装已应用");
                     }
                     DeferredDressOutcome::Refused => {
@@ -7710,9 +7822,12 @@ impl Lead {
                         {
                             if confirmed_by_wear {
                                 self.release_fixed_preset_after_explicit_wardrobe(original_look);
+                            } else {
+                                self.settle_confirmed_native_outfit();
                             }
                             crate::overlay::finish_progress("服装已应用");
                             if confirmed_by_wear {
+                                self.remember_portable_grooming_from_pieces(&pending.pieces);
                                 self.remember_protected_original_layers(
                                     pending.filed,
                                     &requested_layers.clothing,
@@ -7778,6 +7893,8 @@ impl Lead {
                     DeferredDressOutcome::Applied => {
                         if confirmed_by_wear {
                             self.release_fixed_preset_after_explicit_wardrobe(look as usize);
+                        } else {
+                            self.settle_confirmed_native_outfit();
                         }
                         crate::overlay::finish_progress("服装已应用");
                     }
@@ -7809,6 +7926,7 @@ impl Lead {
                     }
                 }
                 if confirmed_by_wear {
+                    self.remember_portable_grooming_from_pieces(&pending.pieces);
                     self.remember_protected_original_layers(
                         pending.filed,
                         &requested_layers.clothing,
@@ -9066,8 +9184,7 @@ impl Lead {
             .lock()
             .is_ok_and(|pending| pending.is_some());
         if applied.is_some() || queued {
-            self.startup_original_layers_recovered.store(true, Relaxed);
-            self.startup_original_outfit_pending.store(false, Relaxed);
+            self.mark_startup_original_layers_recovered();
             say(format_args!(
                 "{} startup: restored the protected original game clothes instead of the serialized panel/model outfit ({}; {} components)",
                 self.name,
@@ -9672,6 +9789,12 @@ impl Lead {
                                 self.name
                             ));
                         }
+                        if local_request {
+                            // The game is committing a complete native outfit on the local player
+                            // (wardrobe, shop or story). It is now the visible original clothing;
+                            // panel/mix ownership and any startup recovery hold are finished.
+                            self.settle_confirmed_native_outfit();
+                        }
                         return None;
                     }
                 }
@@ -9702,17 +9825,26 @@ impl Lead {
                                 self.name
                             ));
                         }
+                        if local_request {
+                            self.settle_confirmed_native_outfit();
+                        }
                         return None;
                     }
                 }
-                return self.clothes_merged(appearance, true).or_else(|| {
+                if let Some(look) = self.clothes_merged(appearance, true) {
+                    if local_request {
+                        self.settle_confirmed_native_outfit();
+                    }
+                    return Some(look);
+                }
+                return {
                     let current = self.merge_current.load(Relaxed);
                     if current != 0 {
                         Some(current as u64)
                     } else {
                         (ours != 0).then_some(ours as u64)
                     }
-                });
+                };
             }
             let mode = settings::wardrobe(self.index);
             if mode != Wardrobe::Off {
@@ -9740,6 +9872,9 @@ impl Lead {
                 });
                 if on_merged && !hers {
                     if let Some(look) = self.clothes_merged(appearance, true) {
+                        if local_request {
+                            self.settle_confirmed_native_outfit();
+                        }
                         return Some(look);
                     }
                 }
@@ -9761,6 +9896,9 @@ impl Lead {
                     }
                 };
                 if through {
+                    if local_request {
+                        self.settle_confirmed_native_outfit();
+                    }
                     return None;
                 }
                 if bodiless {
@@ -9794,8 +9932,13 @@ impl Lead {
         }
         // An outfit of Lucia's own: her clothes on the character's body, if that can be made;
         // else the character's look, as before.
-        self.clothes_merged(appearance, false)
-            .or_else(|| nonzero_look(self.look.load(Relaxed)))
+        if let Some(look) = self.clothes_merged(appearance, false) {
+            if local_request {
+                self.settle_confirmed_native_outfit();
+            }
+            return Some(look);
+        }
+        nonzero_look(self.look.load(Relaxed))
     }
 
     /// Apply one kind-1 shop/wardrobe layer over the look that is visibly active right now.
@@ -10155,6 +10298,12 @@ impl Lead {
         let Some(plan) = self.outfit_patch_plan(&patch, incoming_outfit, owner_look) else {
             return unchanged();
         };
+        if !transient_store_preview && !self.startup_original_outfit_pending.load(Relaxed) {
+            self.update_portable_grooming_from_change(
+                &patch.appearance_added,
+                &patch.appearance_removed,
+            );
+        }
         let ready = match warmup {
             Some(WardrobeWarmup::Ready(key)) if key.matches(request_model_generation, &plan) => {
                 self.cached_composition_ptr(key.cache_key).filter(|look| {
@@ -10605,6 +10754,9 @@ impl Lead {
         let retained_current_appearance = current_appearance.clone();
         let mut appearance =
             merge_lucia_clothes_appearance(&retained_current_appearance, &requested_appearance);
+        if let Some(grooming) = settings::portable_grooming() {
+            merge_portable_grooming(&mut appearance, &grooming.pieces);
+        }
         let fallback_appearance = original_outfit_fallback_appearance(
             &retained_current_appearance,
             &model_baseline,
@@ -11600,6 +11752,27 @@ impl Lead {
             if let Some(pieces) = look_pieces(look) {
                 let selected_id = self.selected_model_id();
                 let appearance = player_appearance_baseline(&pieces, selected_id);
+                if self.index == 0
+                    && !self.startup_original_outfit_pending.load(Relaxed)
+                    && !self.live_model_targets_selection()
+                {
+                    let current = portable_grooming_layers(&appearance);
+                    if !current.is_empty() {
+                        let baseline = self
+                            .model_appearance
+                            .lock()
+                            .ok()
+                            .map(|held| portable_grooming_layers(&held))
+                            .unwrap_or_default();
+                        let chosen: Pieces = current
+                            .into_iter()
+                            .filter(|piece| !baseline.contains(piece))
+                            .collect();
+                        if !chosen.is_empty() {
+                            self.update_portable_grooming_from_change(&chosen, &[]);
+                        }
+                    }
+                }
                 if !appearance.is_empty() {
                     appearance_changed = self
                         .merge_appearance
@@ -11750,6 +11923,34 @@ impl Lead {
             &source,
             &visible,
         )
+    }
+
+    /// Nails and tattoos chosen in the original game are player-owned grooming, not part of one
+    /// model's clothing archive. Keep them independently so a model switch cannot replace them
+    /// with the destination model's default nails/tattoos.
+    fn remember_portable_grooming_from_pieces(&self, pieces: &[(u32, u32)]) {
+        if self.index != 0 {
+            return;
+        }
+        let grooming = settings::SavedGrooming {
+            pieces: portable_grooming_layers(pieces),
+        };
+        if settings::portable_grooming().as_ref() != Some(&grooming) {
+            let _ = settings::remember_portable_grooming(grooming);
+        }
+    }
+
+    fn update_portable_grooming_from_change(&self, added: &[(u32, u32)], removed: &[(u32, u32)]) {
+        if self.index != 0 {
+            return;
+        }
+        let saved = settings::portable_grooming().map_or_else(Vec::new, |saved| saved.pieces);
+        let grooming = settings::SavedGrooming {
+            pieces: updated_portable_grooming(&saved, added, removed),
+        };
+        if settings::portable_grooming().as_ref() != Some(&grooming) {
+            let _ = settings::remember_portable_grooming(grooming);
+        }
     }
 
     /// Find a native look of the selected fixed model whose garment set equals the requested
@@ -12389,9 +12590,9 @@ impl Lead {
         done
     }
 
-    /// Capture only the garments visible immediately before a model rebuild. Hair, make-up and
-    /// accessories stay with the selected model; these garments keep the player's current
-    /// original outfit in that model's independent saved appearance.
+    /// Capture the visible original clothes and portable grooming immediately before a model
+    /// rebuild. Clothes stay in that model's independent record while nails and tattoos are
+    /// mirrored into the player-wide grooming memory.
     fn capture_model_switch_outfit(&self) {
         self.capture_model_switch_outfit_for(self.selected_model_id());
     }
@@ -12534,8 +12735,16 @@ impl Lead {
             if restoring_original {
                 self.using_panel_outfit.store(false, Relaxed);
             }
-        } else if crate::overlay::progress_loading() {
-            crate::overlay::update_progress(92, "正在等待游戏恢复该角色保存的原版服装");
+        } else {
+            if crate::overlay::progress_loading() {
+                crate::overlay::update_progress(92, "正在等待游戏恢复该角色保存的原版服装");
+            }
+            // The game can refuse the first dress request while the restored model's files
+            // settle. Keep the preserved outfit retry armed instead of dropping it and leaving
+            // the character permanently in the model's native clothes.
+            if self.has_preserved_outfit() {
+                self.queue_preserved_outfit_retry();
+            }
         }
         done
     }
@@ -12552,21 +12761,32 @@ impl Lead {
             request_model_generation,
             request_outfit_generation,
         );
-        let applied = self.clothes_merged_from_parts_for(
+        let composed = self.clothes_merged_from_parts_for(
             0,
             saved.filed,
             saved.pieces,
             true,
             true,
-            false,
+            true,
             request_model_generation,
             request_outfit_generation,
         );
+        if let Some(look) = composed {
+            // Composing the restored outfit only updates mod state. The character visibly keeps
+            // the model's native clothes until the look is actually sent to the game. This was
+            // the A -> B -> A bug: the remembered outfit was recorded but never dressed.
+            return matches!(
+                self.dress_pending_commit(look as usize, "the model's remembered original outfit"),
+                DeferredDressOutcome::Applied
+            );
+        }
+        // The composition helper queues its exact retry when the required model or garment files
+        // are not resident yet; that retry dresses the look through `dress_pending_commit`.
         let queued = self
             .original_clothes_redo
             .lock()
             .is_ok_and(|pending| pending.is_some());
-        applied.is_some() || queued
+        queued
     }
 
     /// Resolve one of the four supported fixed models or a saved custom slot to
@@ -12868,6 +13088,11 @@ impl Lead {
                     settings::look(self.index).min(MOST_LOOKS.saturating_sub(1)) as u32
                 }
             });
+        let model_baseline: Pieces = appearance
+            .iter()
+            .copied()
+            .filter(|(component, _)| !is_portable_grooming(*component))
+            .collect();
         let live_model = LiveModelComposition {
             id: id.to_string(),
             look,
@@ -12878,7 +13103,7 @@ impl Lead {
             outfit_filed: filed,
             pieces: pieces.to_vec(),
             base: base.to_vec(),
-            model_baseline: appearance.to_vec(),
+            model_baseline: model_baseline.clone(),
             appearance: appearance.to_vec(),
         };
         OutfitRuntimeCommit {
@@ -12887,7 +13112,7 @@ impl Lead {
             model_order: Some(pieces.to_vec()),
             merge_base: Some(base.to_vec()),
             merge_appearance: Some(appearance.to_vec()),
-            model_appearance: Some(appearance.to_vec()),
+            model_appearance: Some(model_baseline),
             game_outfit_appearance: Some(Vec::new()),
             clear_wardrobe_cache: true,
             live_model: Some(live_model),
@@ -12919,6 +13144,11 @@ impl Lead {
         if !self.generations_are_current(request_model_generation, request_outfit_generation) {
             return Err(format!("{what} 的旧合成结果已被新的模型或服装选择取代"));
         }
+        let grooming = settings::portable_grooming();
+        let (effective_pieces, effective_appearance) =
+            compose_with_portable_grooming(pieces, base, appearance, grooming.as_ref());
+        let pieces = &effective_pieces;
+        let appearance = &effective_appearance;
         let version = Self::live_model_version(id);
         crate::overlay::update_progress(52, "正在合成角色外观与服装");
         let composed = self.compose_cached(pieces, filed, version, base);
@@ -13600,6 +13830,12 @@ impl Lead {
         self.clear_wardrobe_confirmation();
         self.clear_transient_store_preview();
         self.clear_startup_default_pending();
+        // An explicit panel/model/mix choice supersedes the one-shot startup restore. Leaving
+        // these flags armed let a later native outfit request be mistaken for the stale save look
+        // and kept off the ped — after a mix outfit added layers, original game clothes could no
+        // longer be applied at all.
+        self.startup_original_outfit_pending.store(false, Relaxed);
+        self.clear_startup_original_recovery();
         self.naked.store(false, Relaxed);
         self.naked_retry.store(0, Relaxed);
         release_naked_lower_tag();
@@ -13713,7 +13949,7 @@ impl Lead {
     fn reset_character_runtime(&self) {
         self.model_generation.fetch_add(1, Relaxed);
         self.mixed_body_recovery_pending.store(false, Relaxed);
-        self.startup_original_layers_recovered.store(false, Relaxed);
+        self.clear_startup_original_recovery();
         self.startup_original_appearance_pending
             .store(false, Relaxed);
         if let Ok(mut pending) = self.pending_compositions.lock() {
@@ -14140,10 +14376,51 @@ impl Lead {
         None
     }
 
+    fn mark_startup_original_layers_recovered(&self) {
+        self.startup_original_layers_recovered.store(true, Relaxed);
+        self.startup_original_outfit_pending.store(false, Relaxed);
+        if let Ok(mut at) = self.startup_original_layers_recovered_at.lock() {
+            *at = Some(std::time::Instant::now());
+        }
+    }
+
+    fn clear_startup_original_recovery(&self) {
+        self.startup_original_layers_recovered.store(false, Relaxed);
+        if let Ok(mut at) = self.startup_original_layers_recovered_at.lock() {
+            *at = None;
+        }
+    }
+
+    /// A native wardrobe/shop outfit accepted by the game becomes the player's visible original
+    /// clothing again. End panel-outfit ownership and the one-shot startup recovery guard so a
+    /// later mix/preset/model action captures this native outfit instead of stale panel state.
+    fn settle_confirmed_native_outfit(&self) {
+        if self.index != 0 {
+            return;
+        }
+        self.using_panel_outfit.store(false, Relaxed);
+        self.startup_original_outfit_pending.store(false, Relaxed);
+        self.clear_startup_original_recovery();
+    }
+
     fn hold_complete_record_omitting_recovered_layers(&self, incoming: &[(u32, u32)]) -> bool {
         if !self.startup_original_layers_recovered.load(Relaxed)
             || self.wardrobe_confirm_at().is_some()
         {
+            return false;
+        }
+        let recovery_is_fresh = self
+            .startup_original_layers_recovered_at
+            .lock()
+            .ok()
+            .is_some_and(|at| {
+                at.is_some_and(|when| {
+                    std::time::Instant::now().saturating_duration_since(when)
+                        < STARTUP_ORIGINAL_RECOVERY_HOLD_TTL
+                })
+            });
+        if !recovery_is_fresh {
+            self.clear_startup_original_recovery();
             return false;
         }
         let current = look_pieces(self.merge_current.load(Relaxed) as u64)
@@ -14202,6 +14479,9 @@ impl Lead {
                 .or(cached_model_appearance)
                 .unwrap_or_else(|| source_appearance.clone());
             restore_missing_native_hair(&mut initial_appearance, &source_appearance);
+            if let Some(grooming) = settings::portable_grooming() {
+                merge_portable_grooming(&mut initial_appearance, &grooming.pieces);
+            }
             let appearance = self.stable_appearance(initial_appearance);
             let clothing = visible
                 .as_ref()
@@ -14211,7 +14491,12 @@ impl Lead {
                 .as_ref()
                 .map(|current| merge_inherited_model_order(current, &base, &appearance, &clothing))
                 .unwrap_or(pieces);
-            self.remember_session_model_presentation(&base, &appearance);
+            let native_appearance: Pieces = appearance
+                .iter()
+                .copied()
+                .filter(|(component, _)| !is_portable_grooming(*component))
+                .collect();
+            self.remember_session_model_presentation(&base, &native_appearance);
             return Ok((
                 base,
                 appearance,
@@ -14259,7 +14544,17 @@ impl Lead {
                 settings::character(self.index).name
             ));
         }
-        self.remember_session_model_presentation(&base, &appearance);
+        if self.index == 0 {
+            if let Some(grooming) = settings::portable_grooming() {
+                merge_portable_grooming(&mut appearance, &grooming.pieces);
+            }
+        }
+        let native_appearance: Pieces = appearance
+            .iter()
+            .copied()
+            .filter(|(component, _)| !is_portable_grooming(*component))
+            .collect();
+        self.remember_session_model_presentation(&base, &native_appearance);
         Ok((
             base,
             self.stable_appearance(appearance),
@@ -18997,19 +19292,20 @@ mod tests {
         another_lead_owns_active_local, best_outfit_delta, body_lend_has_record, body_lend_offsets,
         body_worn_leaves_to_game, cached_composition_matches, clothing, clothing_part,
         combine_guest_appearance, combine_guest_appearance_for, combine_guest_clothing,
-        complete_record_omits_recovered_layers, composition_has_identity, composition_is_complete,
-        composition_keeps_requested_hair, composition_preserves_hair_presence, destination_filed,
-        filed_from_look_identity, fixed_model_selection_is_already_visible,
-        fixed_model_uses_live_composition, guest_anatomy, guest_beauty,
-        incoming_is_complete_selected_body, is_guest_brows, is_guest_garment, is_guest_hair,
-        is_guest_hair_accessory, is_guest_hair_color, is_guest_hair_style, is_guest_lashes,
-        is_interactive_action_point_context, is_interactive_action_point_context_hash,
-        is_lucia_body_identity, is_naked_anatomy, is_native_outfit_base_layer, is_shop_cosmetic,
-        keeps_mandy_source_beauty, known_complete_model_body, known_kind_one_component,
-        lead_custom_slot, lead_for_ped_record, lead_outfit_preset_state, lead_owns_active_local,
-        lead_owns_lucia_outfit_state, legacy_model_path_allowed, live_model_owner_matches,
-        merge_appearance_patch, merge_inherited_model_order, merge_kind_one_layer,
-        merge_lucia_clothes_appearance, merge_outfit_patch_layers, merge_signature,
+        complete_record_omits_recovered_layers, compose_with_portable_grooming,
+        composition_has_identity, composition_is_complete, composition_keeps_requested_hair,
+        composition_preserves_hair_presence, destination_filed, filed_from_look_identity,
+        fixed_model_selection_is_already_visible, fixed_model_uses_live_composition, guest_anatomy,
+        guest_beauty, incoming_is_complete_selected_body, is_guest_brows, is_guest_garment,
+        is_guest_hair, is_guest_hair_accessory, is_guest_hair_color, is_guest_hair_style,
+        is_guest_lashes, is_interactive_action_point_context,
+        is_interactive_action_point_context_hash, is_lucia_body_identity, is_naked_anatomy,
+        is_native_outfit_base_layer, is_shop_cosmetic, keeps_mandy_source_beauty,
+        known_complete_model_body, known_kind_one_component, lead_custom_slot, lead_for_ped_record,
+        lead_outfit_preset_state, lead_owns_active_local, lead_owns_lucia_outfit_state,
+        legacy_model_path_allowed, live_model_owner_matches, merge_appearance_patch,
+        merge_inherited_model_order, merge_kind_one_layer, merge_lucia_clothes_appearance,
+        merge_outfit_patch_layers, merge_portable_grooming, merge_signature,
         missing_guest_coverage, mutable_outfit_snapshot, naked_anatomy_for_base,
         naked_anatomy_is_present, native_look_matches, native_preset_slot_in, nonzero_look,
         normalize_mandy_body, normalize_selected_body, original_outfit_fallback_appearance,
@@ -19018,25 +19314,25 @@ mod tests {
         outfit_patch_is_satisfied, panel_action_allowed_during_model_transition,
         panel_open_owner_allowed, partition_body_lends_for_restore, patch_retry_owner_matches,
         pending_look_still_current, pieces_have_complete_selected_model, plan_outfit_toggle,
-        playable_model_key, player_appearance_baseline, raw_complete_record_decision,
-        raw_wardrobe_layers, recovered_startup_original_outfit, remaining_attempt_progress,
-        remember_outfit_snapshot, remove_patch_sources, requested_model_matches_key,
-        required_outerwear_is_present, restore_previous_outfit_appearance,
-        restored_player_appearance, row_body_identity, same_clothing_set, same_outfit_garments,
-        saved_default_source_request, saved_original_outfit_layers,
-        selected_model_identity_complete, selected_model_key, selected_model_needs_clothes_base,
-        split_guest_layers, split_guest_layers_for, split_guest_layers_for_character,
-        split_mandy_identity, split_requested_appearance, split_requested_appearance_for_character,
-        startup_model_needs_settle, startup_original_backup_candidate,
-        startup_original_outfit_from_pieces, startup_original_probe_allowed,
-        startup_outfit_prefetch_applicable, supersedes_pending_transition,
-        transient_patch_may_persist_user_state, uses_live_composed_startup,
-        wardrobe_confirm_matches, wardrobe_confirm_matches_with_lead,
-        wardrobe_layers_hold_complete_outfit, wardrobe_layers_patch,
-        wardrobe_pieces_are_strict_subset, wardrobe_raw_decision, wardrobe_raw_layers_decision,
-        wardrobe_record_is_small_item_change, wardrobe_record_may_commit,
-        wardrobe_unconfirmed_preview_waits, BodyLend, ClothingPart, GameOutfitId,
-        HeadAccessorySlot, Lead, LiveModelComposition, LookRetry, MergeState,
+        playable_model_key, player_appearance_baseline, portable_grooming_layers,
+        raw_complete_record_decision, raw_wardrobe_layers, recovered_startup_original_outfit,
+        remaining_attempt_progress, remember_outfit_snapshot, remove_patch_sources,
+        requested_model_matches_key, required_outerwear_is_present,
+        restore_previous_outfit_appearance, restored_player_appearance, row_body_identity,
+        same_clothing_set, same_outfit_garments, saved_default_source_request,
+        saved_original_outfit_layers, selected_model_identity_complete, selected_model_key,
+        selected_model_needs_clothes_base, split_guest_layers, split_guest_layers_for,
+        split_guest_layers_for_character, split_mandy_identity, split_requested_appearance,
+        split_requested_appearance_for_character, startup_model_needs_settle,
+        startup_original_backup_candidate, startup_original_outfit_from_pieces,
+        startup_original_probe_allowed, startup_outfit_prefetch_applicable,
+        supersedes_pending_transition, transient_patch_may_persist_user_state,
+        updated_portable_grooming, uses_live_composed_startup, wardrobe_confirm_matches,
+        wardrobe_confirm_matches_with_lead, wardrobe_layers_hold_complete_outfit,
+        wardrobe_layers_patch, wardrobe_pieces_are_strict_subset, wardrobe_raw_decision,
+        wardrobe_raw_layers_decision, wardrobe_record_is_small_item_change,
+        wardrobe_record_may_commit, wardrobe_unconfirmed_preview_waits, BodyLend, ClothingPart,
+        GameOutfitId, HeadAccessorySlot, Lead, LiveModelComposition, LookRetry, MergeState,
         MutableOutfitSnapshot, OriginalClothesPending, OutfitDelta, OutfitPatch, OutfitPatchRetry,
         OutfitRuntimeCommit, PendingCommitRelation, PendingComposition, PendingOutfitCommit,
         Pieces, RawWardrobeLayers, ShopOutfitHistory, WardrobeRawDecision, BAILEY_KEY,
@@ -23120,6 +23416,136 @@ mod tests {
     }
 
     #[test]
+    fn portable_grooming_carries_every_remembered_tattoo_and_replaces_destination_defaults() {
+        let old_fingernail = (0x00f9_e728, 1);
+        let new_fingernail = (0x027b_4b39, 1);
+        let old_toenail = (0x0cd0_abc7, 1);
+        let new_toenail = (0x1b94_2837, 1);
+        let first_tattoo = (0x1c75_5e0f, 1);
+        let replaced_tattoo_old = (0x01d2_e4c8, 1);
+        let replaced_tattoo_new = (0x01d2_e4c8, 2);
+        let third_tattoo = (0x02a4_6da0, 1);
+        let destination_default = (0x0de4_faa1, 1);
+        let hair = (0x87d0_59e0, 1);
+        assert!(zrox::is_nails(old_fingernail.0));
+        assert!(zrox::is_nails(new_fingernail.0));
+        assert!(zrox::is_nails(old_toenail.0));
+        assert!(zrox::is_nails(new_toenail.0));
+        assert!(zrox::is_tattoo(first_tattoo.0));
+        assert!(zrox::is_tattoo(replaced_tattoo_old.0));
+        assert!(zrox::is_tattoo(third_tattoo.0));
+
+        let mut current = vec![
+            hair,
+            old_fingernail,
+            old_toenail,
+            destination_default,
+            replaced_tattoo_old,
+        ];
+        assert!(merge_portable_grooming(
+            &mut current,
+            &[
+                new_fingernail,
+                new_toenail,
+                first_tattoo,
+                replaced_tattoo_new,
+                third_tattoo,
+            ],
+        ));
+        assert!(current.contains(&first_tattoo));
+        assert!(current.contains(&replaced_tattoo_new));
+        assert!(current.contains(&third_tattoo));
+        assert!(current.contains(&new_fingernail));
+        assert!(current.contains(&new_toenail));
+        assert!(!current.contains(&old_fingernail));
+        assert!(!current.contains(&old_toenail));
+        assert!(!current.contains(&replaced_tattoo_old));
+        assert!(!current.contains(&destination_default));
+        assert!(current.contains(&hair));
+    }
+
+    #[test]
+    fn a_single_nail_or_tattoo_change_keeps_the_other_remembered_items() {
+        let old_fingernail = (0x00f9_e728, 1);
+        let new_fingernail = (0x027b_4b39, 1);
+        let toenail = (0x0cd0_abc7, 1);
+        let old_tattoo = (0x01d2_e4c8, 1);
+        let kept_tattoo = (0x1c75_5e0f, 1);
+        let new_tattoo = (0x02a4_6da0, 1);
+        let updated = updated_portable_grooming(
+            &[old_fingernail, toenail, old_tattoo, kept_tattoo],
+            &[new_fingernail, new_tattoo],
+            &[old_tattoo],
+        );
+        assert!(updated.contains(&new_fingernail));
+        assert!(updated.contains(&toenail));
+        assert!(updated.contains(&new_tattoo));
+        assert!(updated.contains(&kept_tattoo));
+        assert!(!updated.contains(&old_fingernail));
+        assert!(!updated.contains(&old_tattoo));
+    }
+
+    #[test]
+    fn model_switch_composition_applies_saved_grooming_to_the_full_look() {
+        let w = 0x44e2_1c90;
+        let head = (0xda41_b1ae, w);
+        let hair = (0x87d0_59e0, w);
+        let old_nail = (0x00f9_e728, 1);
+        let nail = (0x027b_4b39, 1);
+        let tattoo_a = (0x01d2_e4c8, 1);
+        let tattoo_b = (0x02a4_6da0, 1);
+        let shirt = (0x00f9_06ae, w);
+        let pieces = vec![head, hair, shirt, old_nail];
+        let base = vec![head];
+        let appearance = vec![hair, old_nail];
+        let grooming = settings::SavedGrooming {
+            pieces: vec![nail, tattoo_a, tattoo_b],
+        };
+
+        let (combined, applied) =
+            compose_with_portable_grooming(&pieces, &base, &appearance, Some(&grooming));
+        assert!(applied.contains(&nail));
+        assert!(applied.contains(&tattoo_a));
+        assert!(applied.contains(&tattoo_b));
+        assert!(!applied.contains(&old_nail));
+        assert!(combined.contains(&head));
+        assert!(combined.contains(&hair));
+        assert!(combined.contains(&shirt));
+        assert!(combined.contains(&nail));
+        assert!(combined.contains(&tattoo_a));
+        assert!(combined.contains(&tattoo_b));
+        assert!(!combined.contains(&old_nail));
+    }
+
+    #[test]
+    fn applying_an_original_look_does_not_remove_other_original_tattoos() {
+        let hair = (0x87d0_59e0, 1);
+        let first = (0x1c75_5e0f, 1);
+        let replaced_old = (0x01d2_e4c8, 1);
+        let replaced_new = (0x01d2_e4c8, 2);
+        let nail = (0x027b_4b39, 1);
+        let merged =
+            merge_lucia_clothes_appearance(&[hair, first, replaced_old], &[replaced_new, nail]);
+        assert!(merged.contains(&hair));
+        assert!(merged.contains(&first));
+        assert!(merged.contains(&replaced_new));
+        assert!(merged.contains(&nail));
+        assert!(!merged.contains(&replaced_old));
+    }
+
+    #[test]
+    fn portable_grooming_extraction_only_keeps_nails_and_tattoos() {
+        let nail = (0x027b_4b39, 1);
+        let tattoo = (0x1c75_5e0f, 1);
+        let makeup = (0x4ede_6da6, 1);
+        let clothing = (0x00f9_06ae, 0x44e2_1c90);
+        assert_eq!(
+            portable_grooming_layers(&[clothing, makeup, tattoo, nail]),
+            vec![nail, tattoo]
+        );
+    }
+
+    #[test]
     fn taking_off_a_shop_accessory_is_not_a_garment_removal() {
         let glasses = (MODEL_EYEWEAR[0], 1);
         let hat = (0x46f4_d9d2, 1);
@@ -24514,7 +24940,7 @@ mod tests {
 
         let lead = Lead::new(0, "test", MANDY_KEY);
         *lead.wearing_pieces.lock().unwrap() = current;
-        lead.startup_original_layers_recovered.store(true, Relaxed);
+        lead.mark_startup_original_layers_recovered();
         assert!(lead.hold_complete_record_omitting_recovered_layers(&subset));
         assert!(!lead.hold_complete_record_omitting_recovered_layers(&changed));
 
@@ -24523,6 +24949,121 @@ mod tests {
             !lead.hold_complete_record_omitting_recovered_layers(&subset),
             "an explicit Apply must be allowed to replace restored layers"
         );
+    }
+
+    #[test]
+    fn explicit_panel_or_mix_action_ends_the_startup_recovery_guard() {
+        let w = 0x44e2_1c90;
+        let current = vec![
+            (0xda41_b1ae, w),
+            (0x9342_c964, w),
+            (0x7c0f_552b, w),
+            (0x4110_2f7b, w),
+            (0x4cdf_a7e8, w),
+        ];
+        let mut original_outfit = current.clone();
+        original_outfit.retain(|piece| piece.0 != 0x7c0f_552b && piece.0 != 0x4cdf_a7e8);
+        let lead = Lead::new(0, "test", MANDY_KEY);
+        *lead.wearing_pieces.lock().unwrap() = current;
+        lead.startup_original_outfit_pending.store(true, Relaxed);
+        lead.mark_startup_original_layers_recovered();
+
+        assert!(lead.hold_complete_record_omitting_recovered_layers(&original_outfit));
+
+        // A panel preset, guest/mix outfit or model choice is an explicit user decision.
+        lead.begin_explicit_outfit_action();
+        assert!(!lead.startup_original_layers_recovered.load(Relaxed));
+        assert!(!lead.startup_original_outfit_pending.load(Relaxed));
+        assert!(
+            !lead.hold_complete_record_omitting_recovered_layers(&original_outfit),
+            "after an explicit mix/preset action the original game outfit must be applied again"
+        );
+    }
+
+    #[test]
+    fn startup_recovery_guard_expires_instead_of_blocking_forever() {
+        let w = 0x44e2_1c90;
+        let current = vec![(0xda41_b1ae, w), (0x7c0f_552b, w)];
+        let original_outfit = vec![(0xda41_b1ae, w)];
+        let lead = Lead::new(0, "test", MANDY_KEY);
+        *lead.wearing_pieces.lock().unwrap() = current;
+        lead.mark_startup_original_layers_recovered();
+        {
+            let mut at = lead.startup_original_layers_recovered_at.lock().unwrap();
+            *at = Some(
+                std::time::Instant::now()
+                    - super::STARTUP_ORIGINAL_RECOVERY_HOLD_TTL
+                    - std::time::Duration::from_millis(1),
+            );
+        }
+        assert!(!lead.hold_complete_record_omitting_recovered_layers(&original_outfit));
+        assert!(!lead.startup_original_layers_recovered.load(Relaxed));
+    }
+
+    #[test]
+    fn confirmed_native_outfit_clears_panel_and_mix_ownership() {
+        let lead = Lead::new(0, "test", MANDY_KEY);
+        lead.using_panel_outfit.store(true, Relaxed);
+        lead.startup_original_outfit_pending.store(true, Relaxed);
+        lead.mark_startup_original_layers_recovered();
+
+        lead.settle_confirmed_native_outfit();
+
+        assert!(!lead.using_panel_outfit.load(Relaxed));
+        assert!(!lead.startup_original_outfit_pending.load(Relaxed));
+        assert!(!lead.startup_original_layers_recovered.load(Relaxed));
+        assert!(lead
+            .startup_original_layers_recovered_at
+            .lock()
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn remembered_model_outfit_is_dressed_not_only_recorded() {
+        let source = include_str!("wears.rs");
+        let body = &source[source.find("fn apply_original_outfit_snapshot").unwrap()..];
+        let end = body.find("\n    fn ").unwrap_or(body.len());
+        let body = &body[..end];
+        assert!(
+            body.contains("dress_pending_commit"),
+            "the model's remembered original outfit must be sent to the game, not only stored"
+        );
+        assert!(
+            !body.contains("applied.is_some() || queued"),
+            "returning true for a composed-but-undressed look clears the snapshot and leaves native clothes visible"
+        );
+    }
+
+    #[test]
+    fn failed_remembered_outfit_application_keeps_a_retry() {
+        let lead = Lead::new(0, "test", MANDY_KEY);
+        let saved = settings::SavedOutfit {
+            filed: 0x1234_5678,
+            pieces: vec![(0x00f9_06ae, 0x44e2_1c90)],
+        };
+        *lead.model_switch_outfit.lock().unwrap() = Some(saved);
+
+        let done = lead.apply_preserved_outfit();
+        if done {
+            assert!(
+                !lead.has_preserved_outfit(),
+                "an installed outfit releases its session capture"
+            );
+            assert!(
+                lead.original_clothes_redo.lock().unwrap().is_some(),
+                "a queued original-clothes retry must own the unfinished application"
+            );
+        } else {
+            assert!(
+                lead.has_preserved_outfit(),
+                "a refused application must keep the remembered outfit"
+            );
+            assert!(
+                lead.wardrobe_retry_due.lock().unwrap().is_some(),
+                "a refused application must remain armed for another attempt"
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.85 — Switching models back restores the outfit that was being worn
+
+- Actually dress the game with a model's remembered original outfit after switching back. The
+  snapshot used to be composed and stored in mod state without being sent to the ped, so the
+  character stayed in the destination model's native clothes.
+- Keep the remembered-outfit retry armed when the first application is refused while the restored
+  model's files settle, instead of clearing the snapshot and giving up.
+- Treat native outfits accepted on the original Lucia model (and through composed fallbacks) as
+  player-owned clothing again, clearing stale panel-outfit state before the next model switch.
+- Add regression tests for the dress step and for failed-application retry ownership.
+
+## 0.1.84 — Mixed outfits no longer block original game clothes
+
+- End the one-shot startup original-layers recovery guard whenever the player makes an explicit
+  panel, mix-and-match, preset or model choice, so a mix outfit that added layers can no longer
+  cause later original Lucia outfits to be rejected as "unconfirmed subsets".
+- Expire the startup recovery guard after 60 seconds as a safety net; it previously stayed armed
+  for the whole session when no native Wear input was detected and trapped the game in a repeated
+  dress loop.
+- Clear panel-outfit ownership when a native wardrobe, shop or story outfit is actually accepted,
+  so model switches and later presets remember the player's real original outfit again.
+- Add regression tests for explicit-action release, guard expiry and native-outfit settlement.
+
+## 0.1.83 — Preserve original nails and tattoos
+
+- Store original-game fingernails, toenails and tattoos as player-owned grooming that persists
+  across model switches and game restarts.
+- Merge the saved grooming into model-switch compositions immediately instead of rebuilding from
+  the destination model's defaults and leaving the player's choices behind.
+- Distinguish fingernails from toenails and replace each nail slot independently, so changing one
+  no longer removes the other.
+- Preserve every selected tattoo. Applying a hairstyle, make-up item, outfit or original look no
+  longer clears unrelated tattoos.
+- Protect nail layers from garment tail replacement and classify nails, tattoos and their
+  sub-pages separately in the appearance catalogue.
+
 ## 0.1.82 — Device-aware gamepad controls
 
 - Detect connected controllers through SDL3's gamepad name and type APIs, with XInput as an Xbox
